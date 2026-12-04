@@ -887,7 +887,9 @@ EOFLAKE
 
               =====================================================
               SelfPrivacy Tor Installer ISO - Real Backend
-              SSH enabled - root with no password
+              A stick written by dash: no password works here,
+              SSH takes that install's key only.
+              (A plain image without a key: SSH as root, no password.)
               =====================================================
             '';
 

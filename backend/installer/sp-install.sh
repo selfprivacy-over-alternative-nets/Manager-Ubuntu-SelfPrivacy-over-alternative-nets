@@ -489,10 +489,25 @@ cmd_run(){
   systemctl reboot
 }
 
+scr(){   # for the screen: the console's font has no long dash (it shows a block), so a short one stands in
+  if [ -n "$K_0" ]; then sed -u 's/—/-/g'; else cat; fi
+}
+
+paint(){   # the installer's own lines in colour — on the screen only: the log stays plain (dash reads it, and colours it itself)
+  [ -n "$K_0" ] || { cat; return 0; }
+  sed -u -e '/^\[sp-install\] /d' -e 's/—/-/g;t dash' -e ':dash' \
+    -e "s/^== installed:.*/$K_OK&$K_0/;t" -e "s/^== failed:.*/$K_BAD&$K_0/;t" \
+    -e "s/^== \(countdown\|choose\|pull-stick\):.*/$K_WARN&$K_0/;t" -e "s/^== .*/$K_B&$K_0/;t" -e "s/^-- .*/$K_STEP&$K_0/"
+}
+
 cmd_console(){   # the screen of the computer being installed
   local s shown="" ans
+  K_STEP=""; K_OK=""; K_WARN=""; K_BAD=""; K_B=""; K_0=""
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then   # steps cyan, good news green, what erases or asks yellow, a failure red
+    K_STEP=$'\033[1;36m'; K_OK=$'\033[1;32m'; K_WARN=$'\033[1;33m'; K_BAD=$'\033[1;31m'; K_B=$'\033[1m'; K_0=$'\033[0m'
+  fi
   echo
-  echo "===================== SelfPrivacy installer ====================="
+  echo "${K_STEP}===================== SelfPrivacy installer =====================${K_0}"
   while :; do
     s=$(state)
     case "$s" in
@@ -500,8 +515,8 @@ cmd_console(){   # the screen of the computer being installed
       choose)
         if [ "$shown" != choose ]; then
           shown=choose
-          echo; cat "$RUN/disks"; echo
-          echo "Type the name (or the serial number) of the disk to ERASE and put SelfPrivacy for $(read_domain 2>/dev/null || echo '?') on, then Enter."
+          echo; scr < "$RUN/disks"; echo
+          echo "${K_WARN}Type the name (or the serial number) of the disk to ERASE and put SelfPrivacy for $(read_domain 2>/dev/null || echo '?') on, then Enter.${K_0}"
           echo "(Or answer on your own computer: dash asks the same there. Nothing is erased before an answer.)"
           printf '> '
         fi
@@ -510,15 +525,15 @@ cmd_console(){   # the screen of the computer being installed
         fi
         ;;
       countdown)
-        if [ "$shown" != countdown ]; then shown=countdown; echo; cat "$RUN/disks"; echo; cat "$RUN/detail"; fi
+        if [ "$shown" != countdown ]; then shown=countdown; echo; scr < "$RUN/disks"; echo; printf '%s%s%s\n' "$K_WARN" "$(scr < "$RUN/detail")" "$K_0"; fi
         sleep 1 ;;
-      installing) echo; cmd_follow 1 || true ;;
-      installed) echo; echo "Installed. This computer restarts from its own disk now; the stick can come out."; sleep 60 ;;
+      installing) echo; { cmd_follow 1 || true; } | paint ;;
+      installed) echo; echo "${K_OK}Installed. This computer restarts from its own disk now; the stick can come out.${K_0}"; sleep 60 ;;
       pull-stick)
-        if [ "$shown" != pull ]; then shown=pull; echo; cat "$RUN/detail"; fi
+        if [ "$shown" != pull ]; then shown=pull; echo; printf '%s%s%s\n' "$K_WARN" "$(scr < "$RUN/detail")" "$K_0"; fi
         sleep 2 ;;
       failed)
-        echo; echo "The install did NOT finish: $(cat "$RUN/detail" 2>/dev/null || true)"
+        echo; echo "${K_BAD}The install did NOT finish: $(scr < "$RUN/detail" 2>/dev/null || true)${K_0}"
         echo "To try again: switch this computer off and start it from the stick again."
         echo "(Everything it printed: sp-install follow)"
         return 1 ;;
