@@ -186,6 +186,45 @@ Notes:
 For a native host, run the log/status/`curl` commands below **directly on the host** (drop the
 `sshpass -p '' ssh -p 2222 root@localhost` prefix).
 
+## Method 3 — a real computer, from a USB stick that installs by itself (HTTPS, your domain)
+
+The installer image (`packages.x86_64-linux.default`) can install SelfPrivacy on the computer it starts, for **your domain**,
+without anything being typed on that computer. The image itself is the same for everybody; what makes it *your* stick is written
+onto it afterwards by [dev-dashboard](https://github.com/selfprivacy-over-tor/dev-dashboard)'s one install line
+(`./dash run install --to-usb <USB_STICK_PATH> --domain <YOUR_DOMAIN>`, its `tools/e2e_install_usb.sh`):
+
+| on the stick | what it is for |
+|---|---|
+| `/sp/domain` | the server's public name. With it there, the live installer starts `sp-install run` at boot (`nixos/sp-autoinstall.nix`) |
+| `/sp/authorized_keys` | this install's public key: SSH into the installer and into the installed server by that key only (`nixos/sp-install-key.nix`) |
+| `/sp/disk` | `only`: the computer's ONE internal disk is erased without a question, after being shown on its screen for 30 seconds (switching the computer off stops it); a disk's serial number: that disk, the same way (never a name like `sda` — Linux names the disks anew at every start); `ask`, or whenever the stick cannot tell by itself (several disks, no disk with that number): it waits for the disk's name or serial number — from dev-dashboard over SSH, or typed on the screen |
+| `/sp/never-erase` | the serial numbers of the disks of the computer that wrote the stick: never offered, never erased |
+| `/sp/secrets` | the names of the credentials the stick carries (`CF_TUNNEL_TOKEN`, `WIFI_SSID`, `WIFI_PSK`) |
+| one block of 1 MiB after the image | the credentials themselves. The installer writes them onto the server's disk for root only, then overwrites the block with a "used" mark |
+
+`installer/sp-install.sh` does the install: it never offers the stick itself, a USB or removable drive, a memory card, a disk of
+the computer that wrote the stick or one under 16 GB; it looks at the disks until two looks agree, again after the 30 seconds, and
+once more right before the erase — the chosen disk must still be there under its name, with the size and serial number it had
+when it was chosen, or nothing is erased; partitions the chosen disk (UEFI: GPT with an EFI partition, systemd-boot; BIOS: MBR,
+GRUB); copies this flake to `/etc/nixos` and writes `domain`, `authorized_keys`, `hardware-configuration.nix` (and, on BIOS,
+`boot-device`) next to `flake.nix` — none of them is ever in git; runs
+`nixos-install --flake /etc/nixos#selfprivacy-https` (`nixos/sp-box.nix`; it downloads the system, so the computer needs its
+network cable, or the stick's wifi); puts the wifi connection and the tunnel token in place; marks the stick as used; restarts
+into the server.
+A stick that has done its install holds no credential any more and **never erases a disk again** (to install again, write it
+again). A stick that starts the computer it has installed (its firmware prefers the stick) says so and restarts from the disk as
+soon as the stick is pulled out.
+
+The installed server: SSH by the install's key only (no password works, on the network or on the screen); NetworkManager
+(cable, or the wifi from the stick); its own API token, made on the server at its first start (`/etc/selfprivacy/secrets.json`);
+a self-signed certificate for the domain and its subdomains; with a tunnel token on the stick, the Cloudflare tunnel as a
+service (`selfprivacy-cloudflared`, its token in `/etc/selfprivacy/cloudflared.env`, root only). `nixosConfigurations.selfprivacy-https`
+refuses to build without the `domain` file — there is no built-in name to fall back on.
+
+What dev-dashboard reads over SSH while the stick installs: `sp-install status` (state, detail, domain, firmware, choice),
+`sp-install disks`, `sp-install answer <the disk's name or serial number>`, `sp-install follow [line]` (its last line says how the
+install ended and whether the stick could be wiped: `stick=used` or `stick=kept`).
+
 ## Viewing Backend Logs
 
 > The commands below assume the **Method 1 (VirtualBox)** VM and reach it over SSH. For a **Method 2

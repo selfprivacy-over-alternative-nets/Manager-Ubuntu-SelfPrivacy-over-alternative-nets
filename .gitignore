@@ -35,3 +35,10 @@ demo/*
 # OS
 .DS_Store
 Thumbs.db
+
+# What an install writes next to backend/flake.nix (nixos/sp-box.nix) — never commit them: your domain, your key,
+# one machine's hardware
+backend/domain
+backend/authorized_keys
+backend/hardware-configuration.nix
+backend/boot-device
