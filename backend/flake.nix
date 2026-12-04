@@ -796,6 +796,32 @@ EOFLAKE
         ];
       };
 
+      # A REAL computer, installed from the stick, for YOUR domain (dev-dashboard req 193): the HTTPS core + nixos/sp-box.nix.
+      # The install copies this flake to the target's /etc/nixos and writes next to flake.nix (never in git): `domain`,
+      # `authorized_keys`, `hardware-configuration.nix` and, on a BIOS computer, `boot-device` — see nixos/sp-box.nix.
+      # There is no built-in domain: without the `domain` file this configuration refuses to build.
+      nixosConfigurations.selfprivacy-https = nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = {
+          selfprivacy-api-package = selfprivacy-api.packages.${system}.default;
+          selfprivacy-domain =
+            let
+              f = ./domain;
+              d = if builtins.pathExists f then nixpkgs.lib.toLower (nixpkgs.lib.trim (builtins.readFile f)) else "";
+            in
+            if d == "" then
+              throw "SelfPrivacy: no domain. Write the server's public name (like example.org) into the file `domain` next to flake.nix; dev-dashboard's install does it from --domain."
+            else if builtins.match "([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}" d == null then
+              throw "SelfPrivacy: the file `domain` next to flake.nix holds '${d}', which is not a domain name (like example.org)."
+            else d;
+        };
+        modules = [
+          (import ./nixos/selfprivacy-https-core.nix)
+          ./nixos/sp-install-key.nix
+          ./nixos/sp-box.nix
+        ];
+      };
+
       # NixOS configuration for installation
       nixosConfigurations.selfprivacy-tor-vm = nixpkgs.lib.nixosSystem {
         inherit system;
@@ -823,10 +849,14 @@ EOFLAKE
         modules = [
           "${nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
           ./nixos/sp-install-key.nix
+          ./nixos/sp-autoinstall.nix
           ({ pkgs, lib, modulesPath, ... }: {
             # A stick written by dev-dashboard's USB chain carries that install's public key at /sp/authorized_keys:
             # the live installer then trusts only that key over SSH (nixos/sp-install-key.nix).
             spInstallKey.iso = true;
+            # … and the domain at /sp/domain: the stick then installs SelfPrivacy for it by itself, after ONE answer — the
+            # disk to erase (nixos/sp-autoinstall.nix, installer/sp-install.sh). Without that file nothing changes.
+            spAutoInstall.enable = true;
             # Include the selfprivacy flake config in the ISO
             isoImage.contents = [
               {
