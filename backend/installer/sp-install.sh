@@ -386,6 +386,61 @@ check_target(){   # <the disk's bytes>: before anything is downloaded — $MNT i
   [ "$room" -ge $(( $1 / 4 * 3 )) ] || fail "the new system partition ($ROOT) has $(human "$room") of room on a disk of $(human "$1") — stopped before anything is installed"
 }
 
+# The ID of the file system that is on a partition NOW — read from the partition itself. Never from /dev/disk/by-uuid: that list
+# is kept by the running system, and on a disk that held an install before it can still name the file system that was on the
+# same partition until a minute ago (2026-12-08, a real computer: nixos-generate-config took such a left-over name for /boot,
+# and the installed server waited at its start for a partition that was nowhere — "Timed out waiting for device", no way in).
+fs_id(){   # <partition>: nothing when there is no file system to read (blkid then ends with an error — the caller says so)
+  { blkid -p -s UUID -o value "$1" 2>/dev/null || true; } | head -1 | tr -d ' \n'
+}
+
+# $MNT/etc/nixos/hardware-configuration.nix: this computer's hardware as nixos-generate-config finds it — but NOT its guess at
+# the file systems. This installer made them, so it writes them itself, by the IDs it reads on the partitions.
+hardware_file(){
+  local f="$MNT/etc/nixos/hardware-configuration.nix" rid eid=""
+  rid=$(fs_id "$ROOT"); [ -n "$rid" ] || fail "cannot read the ID of the file system just made on $ROOT, the system's partition"
+  if [ -n "$ESP" ]; then eid=$(fs_id "$ESP"); [ -n "$eid" ] || fail "cannot read the ID of the file system just made on $ESP, the EFI partition"; fi
+  nixos-generate-config --root "$MNT" --no-filesystems --show-hardware-config > "$f.part" 2>> "$RUN/log" \
+    || fail "reading this computer's hardware (nixos-generate-config) did not work — the lines above say why"
+  # the file is one set, closed by its last line: the file systems go in before that line
+  [ "$(grep -v '^[[:space:]]*$' "$f.part" | tail -n 1 | tr -d ' \t')" = "}" ] && ! grep -q 'fileSystems\.' "$f.part" \
+    || fail "nixos-generate-config wrote a hardware file this installer cannot put the file systems into"
+  {
+    awk '{ l[NR] = $0 } /^[[:space:]]*}[[:space:]]*$/ { last = NR } END { for (i = 1; i < last; i++) print l[i] }' "$f.part"
+    printf '\n  # written by the installer (sp-install.sh): the file systems it made, by the IDs it read on the partitions themselves\n'
+    printf '  fileSystems."/" =\n    { device = "/dev/disk/by-uuid/%s";\n      fsType = "ext4";\n    };\n\n' "$rid"
+    [ -z "$ESP" ] || printf '  fileSystems."/boot" =\n    { device = "/dev/disk/by-uuid/%s";\n      fsType = "vfat";\n      options = [ "fmask=0077" "dmask=0077" ];\n    };\n\n' "$eid"
+    printf '  swapDevices = [ ];\n}\n'
+  } > "$f"
+  rm -f "$f.part"
+  log "   / is the file system $rid on $ROOT${ESP:+, /boot is $eid on $ESP} (IDs read on the partitions)"
+}
+
+# Before the restart: what the system just installed will wait for when it starts (its own /etc/fstab) is what is on this disk.
+# A system that waits for a partition that is not there stops at its start with no way in — so this stops BEFORE the restart,
+# with the stick still good for another try.
+check_start(){
+  local tab mp id dev
+  tab=$(chroot "$MNT" /nix/var/nix/profiles/system/sw/bin/cat /etc/fstab 2>/dev/null) || tab=""
+  grep -q '[^[:space:]]' <<< "$tab" || tab=$(nixos-enter --root "$MNT" -c 'cat /etc/fstab' 2>/dev/null) || tab=""
+  if ! grep -q '[^[:space:]]' <<< "$tab"; then
+    log "   (the installed system's list of file systems could not be read back — not checked against the disk)"; return 0
+  fi
+  tab=$(grep -v '^[[:space:]]*#' <<< "$tab" || true)
+  for mp in / /boot; do
+    case "$mp" in /) id=$(fs_id "$ROOT") ;; *) [ -n "$ESP" ] || continue; id=$(fs_id "$ESP") ;; esac
+    dev=$(awk -v m="$mp" '$2 == m { print $1; exit }' <<< "$tab")
+    [ -n "$id" ] && [ "$dev" = "/dev/disk/by-uuid/$id" ] \
+      || fail "the system just installed would look for $mp on ${dev:-nothing} when it starts, but the file system made for it has the ID ${id:-(unreadable)}: it would not start — stopped before the restart (a fault of this installer, not of your computer; the stick can be used again)"
+  done
+  while read -r dev mp _; do
+    case "$dev" in /dev/disk/by-uuid/*|UUID=*) ;; *) continue ;; esac
+    case "$mp" in /) continue ;; /boot) [ -z "$ESP" ] || continue ;; esac
+    fail "the system just installed would wait for $dev ($mp) when it starts, which this installer did not make: it would not start — stopped before the restart (a fault of this installer, not of your computer; the stick can be used again)"
+  done <<< "$tab"
+  log "   checked: what the installed system waits for at its start (/${ESP:+ and /boot}) is on this disk, under those IDs"
+}
+
 do_install(){
   local size want i p byid="" l mem_kb ESP="" ROOT=""
   [ -b "$DISK" ] && [ "$(field TYPE "$DISK")" = disk ] || fail "$DISK is not a disk of this computer"
@@ -445,9 +500,7 @@ do_install(){
     done
     printf '%s\n' "${byid:-$DISK}" > "$MNT/etc/nixos/boot-device"
   fi
-  nixos-generate-config --root "$MNT" --show-hardware-config > "$MNT/etc/nixos/hardware-configuration.nix" 2>> "$RUN/log" \
-    || fail "reading this computer's hardware (nixos-generate-config) did not work — the lines above say why"
-  grep -q 'fileSystems."/"' "$MNT/etc/nixos/hardware-configuration.nix" || fail "nixos-generate-config found no root file system under $MNT"
+  hardware_file
 
   mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
   if [ "$mem_kb" -lt $((6 * 1024 * 1024)) ]; then   # the build needs more memory than a small computer has: borrow disk
@@ -463,6 +516,7 @@ do_install(){
   [ -L "$MNT/nix/var/nix/profiles/system" ] || fail "nixos-install ended without an installed system"
 
   log "-- 5/6  finishing"
+  check_start
   swapoff "$MNT/.sp-install-swap" 2>/dev/null || true; rm -f "$MNT/.sp-install-swap"
   secrets_apply
   printf 'domain=%s\nfirmware=%s\ndisk=%s\ninstalled=%s\n' "$DOMAIN" "$FW" "$DISK" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MNT/etc/sp-installed"
