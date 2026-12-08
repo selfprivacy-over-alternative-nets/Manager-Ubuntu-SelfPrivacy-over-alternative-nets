@@ -334,8 +334,60 @@ same_disk(){   # right before the erase the chosen disk is looked at once more: 
     || fail "the name $name now belongs to another disk than the one that was chosen (disks were added or taken out since) — nothing erased. Start this computer from the stick again"
 }
 
+must(){   # <what it is, for a person> <command…>: a step of the erase that has to work. When it does not, what the command
+  local what=$1 out   # said goes into the log (the screen and dash show it), and the install stops there, saying which step
+  shift
+  out=$("$@" 2>&1) || { [ -z "$out" ] || log "$out"; fail "$what did not work — the lines above say why"; }
+}
+
+part_devs(){   # <disk>: one line per partition of it, "<number> <device>" — from the kernel's own record of each ($SYS/block)
+  local d=${1##*/} f n name
+  for f in "$SYS/block/$d"/*/partition; do
+    [ -r "$f" ] || continue
+    n=$(tr -d ' \n' < "$f"); name=${f%/partition}; name=${name##*/}
+    printf '%s /dev/%s\n' "$n" "${name//!//}"
+  done
+}
+
+# The partitions just made, by their NUMBER — never by their place in a list. lsblk lists by device number, and the kernel
+# hands those out as they are free: on an NVMe disk that held partitions before, partition 2 can come before partition 1
+# (2026-12-08, on a real computer: the system went onto the 512 MiB EFI partition and nixos-install ran out of room at once).
+take_parts(){   # sets ESP (UEFI; else empty) and ROOT; exit 1 while $DISK does not show exactly the partitions of its layout
+  local rows
+  rows=$(part_devs "$DISK"); ESP=""; ROOT=""
+  if [ "$FW" = uefi ]; then
+    [ "$(grep -c . <<< "$rows")" = 2 ] || return 1
+    ESP=$(awk '$1 == 1 { print $2 }' <<< "$rows"); ROOT=$(awk '$1 == 2 { print $2 }' <<< "$rows")
+    [ -n "$ESP" ] && [ -n "$ROOT" ] || return 1
+  else
+    [ "$(grep -c . <<< "$rows")" = 1 ] || return 1
+    ROOT=$(awk '$1 == 1 { print $2 }' <<< "$rows")
+    [ -n "$ROOT" ] || return 1
+  fi
+}
+
+bytes_of(){ lsblk -dbn -o SIZE "$1" 2>/dev/null | head -1 | tr -d ' '; }   # <device>
+
+check_parts(){   # <the disk's bytes>: before a file system is made — the system's partition is the big one, the EFI one the small one
+  local r e
+  r=$(bytes_of "$ROOT"); [[ "$r" =~ ^[0-9]+$ ]] || fail "cannot read the size of $ROOT, the partition just made for the system"
+  [ "$r" -ge $(( $1 / 10 * 9 )) ] || fail "the partition for the system, $ROOT, is $(human "$r") on a disk of $(human "$1"): the partitions are not as they were made — stopped before anything is installed"
+  [ -n "$ESP" ] || return 0
+  e=$(bytes_of "$ESP"); [[ "$e" =~ ^[0-9]+$ ]] || fail "cannot read the size of $ESP, the EFI partition just made"
+  [ "$e" -le $((1024 * 1024 * 1024)) ] || fail "the EFI partition, $ESP, is $(human "$e"), not 512 MB: the partitions are not as they were made — stopped before anything is installed"
+}
+
+check_target(){   # <the disk's bytes>: before anything is downloaded — $MNT is the system's partition, with the room of the disk
+  local src room
+  src=$(findmnt -n -o SOURCE "$MNT" 2>/dev/null | head -1 || true)
+  [ "$src" = "$ROOT" ] || fail "$MNT holds ${src:-nothing} instead of $ROOT, the partition just made for the system — stopped before anything is installed"
+  room=$(df -B1 --output=avail "$MNT" 2>/dev/null | tail -1 | tr -d ' ' || true)
+  [[ "$room" =~ ^[0-9]+$ ]] || fail "cannot read how much room the new system partition ($ROOT at $MNT) has"
+  [ "$room" -ge $(( $1 / 4 * 3 )) ] || fail "the new system partition ($ROOT) has $(human "$room") of room on a disk of $(human "$1") — stopped before anything is installed"
+}
+
 do_install(){
-  local size want parts=() i p esp="" root byid="" l mem_kb
+  local size want i p byid="" l mem_kb ESP="" ROOT=""
   [ -b "$DISK" ] && [ "$(field TYPE "$DISK")" = disk ] || fail "$DISK is not a disk of this computer"
   [ "/dev/$(boot_disk)" != "$DISK" ] || fail "$DISK is the stick this installer runs from"
   size=$(lsblk -dbn -o SIZE "$DISK" | head -1 | tr -d ' ')
@@ -355,33 +407,33 @@ do_install(){
     wipefs -af "$p" >/dev/null 2>&1 || true
   done
   if [ "$FW" = uefi ]; then
-    parted -s "$DISK" -- mklabel gpt mkpart ESP fat32 1MiB 513MiB set 1 esp on mkpart selfprivacy ext4 513MiB 100%
+    must "partitioning $DISK" parted -s "$DISK" -- mklabel gpt mkpart ESP fat32 1MiB 513MiB set 1 esp on mkpart selfprivacy ext4 513MiB 100%
     want=2
   else
-    parted -s "$DISK" -- mklabel msdos mkpart primary ext4 1MiB 100% set 1 boot on
+    must "partitioning $DISK" parted -s "$DISK" -- mklabel msdos mkpart primary ext4 1MiB 100% set 1 boot on
     want=1
   fi
   for i in $(seq 1 20); do
     partprobe "$DISK" 2>/dev/null || true
     udevadm settle 2>/dev/null || true
-    mapfile -t parts < <(lsblk -ln -o PATH,TYPE "$DISK" | awk '$2 == "part" { print $1 }')
-    [ "${#parts[@]}" != "$want" ] || break
-    sleep 1
+    if take_parts && [ -b "$ROOT" ] && { [ -z "$ESP" ] || [ -b "$ESP" ]; }; then break; fi
+    ROOT=""; sleep 1
   done
-  [ "${#parts[@]}" = "$want" ] || fail "$DISK shows ${#parts[@]} partition(s) after partitioning, not $want"
-  if [ "$FW" = uefi ]; then esp=${parts[0]}; root=${parts[1]}; else root=${parts[0]}; fi
+  [ -n "$ROOT" ] || fail "$DISK does not show the $want partition(s) just made on it — it shows: $(part_devs "$DISK" | tr '\n' ' ')"
+  check_parts "$size"
 
   log "-- 2/6  file systems"
-  [ -z "$esp" ] || mkfs.vfat -F 32 -n SPBOOT "$esp" >/dev/null
-  mkfs.ext4 -q -F -L selfprivacy "$root"
+  [ -z "$ESP" ] || must "making the file system of the EFI partition ($ESP)" mkfs.vfat -F 32 -n SPBOOT "$ESP"
+  must "making the file system of the system's partition ($ROOT)" mkfs.ext4 -q -F -L selfprivacy "$ROOT"
   udevadm settle 2>/dev/null || true
   mkdir -p "$MNT"
-  mount "$root" "$MNT"
-  if [ -n "$esp" ]; then mkdir -p "$MNT/boot"; mount -o umask=0077 "$esp" "$MNT/boot"; fi
+  must "opening the new system partition ($ROOT)" mount "$ROOT" "$MNT"
+  if [ -n "$ESP" ]; then mkdir -p "$MNT/boot"; must "opening the new EFI partition ($ESP)" mount -o umask=0077 "$ESP" "$MNT/boot"; fi
+  check_target "$size"
 
   log "-- 3/6  the configuration from the stick, for $DOMAIN, with this install's key and this computer's hardware"
   mkdir -p "$MNT/etc/nixos"
-  cp -r "$CONFIG_SRC"/. "$MNT/etc/nixos/"
+  must "copying the configuration from the stick onto the new disk" cp -r "$CONFIG_SRC"/. "$MNT/etc/nixos/"
   chmod -R u+w "$MNT/etc/nixos"
   rm -rf "$MNT/etc/nixos/result" "$MNT/etc/nixos/.cache"
   install -m 644 "$SP/authorized_keys" "$MNT/etc/nixos/authorized_keys"
@@ -393,14 +445,17 @@ do_install(){
     done
     printf '%s\n' "${byid:-$DISK}" > "$MNT/etc/nixos/boot-device"
   fi
-  nixos-generate-config --root "$MNT" --show-hardware-config > "$MNT/etc/nixos/hardware-configuration.nix"
+  nixos-generate-config --root "$MNT" --show-hardware-config > "$MNT/etc/nixos/hardware-configuration.nix" 2>> "$RUN/log" \
+    || fail "reading this computer's hardware (nixos-generate-config) did not work — the lines above say why"
   grep -q 'fileSystems."/"' "$MNT/etc/nixos/hardware-configuration.nix" || fail "nixos-generate-config found no root file system under $MNT"
 
   mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
   if [ "$mem_kb" -lt $((6 * 1024 * 1024)) ]; then   # the build needs more memory than a small computer has: borrow disk
     log "-- ($(human $((mem_kb * 1024))) of memory: 4 GB of the new disk as swap while it installs)"
-    dd if=/dev/zero of="$MNT/.sp-install-swap" bs=1M count=4096 status=none
-    chmod 600 "$MNT/.sp-install-swap"; mkswap -q "$MNT/.sp-install-swap" >/dev/null; swapon "$MNT/.sp-install-swap"
+    must "making 4 GB of swap on the new disk" dd if=/dev/zero of="$MNT/.sp-install-swap" bs=1M count=4096 status=none
+    chmod 600 "$MNT/.sp-install-swap"
+    must "making 4 GB of swap on the new disk" mkswap -q "$MNT/.sp-install-swap"
+    must "switching on the swap on the new disk" swapon "$MNT/.sp-install-swap"
   fi
 
   log "-- 4/6  nixos-install: downloads and builds the system (10 to 40 minutes)"
