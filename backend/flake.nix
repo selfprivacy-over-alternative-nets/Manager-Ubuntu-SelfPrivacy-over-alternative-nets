@@ -796,7 +796,8 @@ EOFLAKE
         ];
       };
 
-      # A REAL computer, installed from the stick, for YOUR domain (dev-dashboard req 193): the HTTPS core + nixos/sp-box.nix.
+      # A REAL computer, installed from the stick, for YOUR domain (dev-dashboard req 193): the HTTPS core + nixos/sp-box.nix
+      # (+ nixos/sp-tailscale.nix: the Tailscale route's service, which starts with the server once that route is taken — req 203).
       # The install copies this flake to the target's /etc/nixos and writes next to flake.nix (never in git): `domain`,
       # `authorized_keys`, `hardware-configuration.nix` and, on a BIOS computer, `boot-device` — see nixos/sp-box.nix.
       # There is no built-in domain: without the `domain` file this configuration refuses to build.
@@ -819,6 +820,7 @@ EOFLAKE
           (import ./nixos/selfprivacy-https-core.nix)
           ./nixos/sp-install-key.nix
           ./nixos/sp-box.nix
+          ./nixos/sp-tailscale.nix
         ];
       };
 

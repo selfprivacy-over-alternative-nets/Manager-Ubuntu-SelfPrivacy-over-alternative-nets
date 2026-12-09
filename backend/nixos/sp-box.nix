@@ -13,6 +13,7 @@
 # installer writes them onto the server's disk for root only:
 #   /etc/NetworkManager/system-connections/selfprivacy-wifi.nmconnection   the wifi and its password → the server joins it
 #   /etc/selfprivacy/cloudflared.env   TUNNEL_TOKEN=… → the Cloudflare tunnel below starts with the server
+# (The Tailscale route's service is in nixos/sp-tailscale.nix: it starts with the server once that route wrote /etc/selfprivacy/tailscale.)
 # The API's token is made on the server at its first start, for the same reason.
 { config, lib, pkgs, selfprivacy-domain, ... }:
 let
