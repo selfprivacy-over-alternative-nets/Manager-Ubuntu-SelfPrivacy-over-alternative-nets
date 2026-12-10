@@ -3,7 +3,7 @@
 
   inputs = {
     # Use the same nixpkgs as selfprivacy-api to avoid package incompatibilities
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
     # SelfPrivacy REST API (forked with Tor subpath URL support)
     selfprivacy-api = {
@@ -223,7 +223,7 @@
         # ============================================================
         services.nextcloud = {
           enable = true;
-          package = pkgs.nextcloud32;
+          package = pkgs.nextcloud35;   # the newest Nextcloud in nixpkgs (the user, 2026-12-10)
           hostName = "nextcloud.test.onion";
           https = true;  # HTTPS with self-signed cert for .onion
           autoUpdateApps.enable = true;
@@ -375,7 +375,7 @@
         };
 
         # Matrix systemd configuration
-        systemd.services.matrix-synapse.serviceConfig.Slice = "matrix.slice";
+        systemd.services.matrix-synapse.serviceConfig.Slice = lib.mkForce "matrix.slice";   # nixos-26.05 puts synapse in system-synapse.slice; the API counts a service by its own slice
         systemd.slices.matrix = {
           description = "Matrix server slice";
         };
@@ -866,6 +866,13 @@ EOFLAKE
                 target = "/selfprivacy-config";
               }
             ];
+
+            # The API's Python closure, built HERE when the image is made, so the server builds none of it: the API uses
+            # python312Packages, of which cache.nixos.org holds only part (upstream's servers fetch the rest from their own
+            # cache.selfprivacy.org). Without this the server compiled strawberry-graphql, cross-web and their test inputs
+            # itself, and a timing test failed on a slower machine (2026-12-10, blessed: 1.73 s > 1.15 s). nixos-install
+            # takes what the live system's store already holds. huey: the worker's environment adds it (selfprivacy-https-core.nix).
+            isoImage.storeContents = [ selfprivacy-api.packages.${system}.default pkgs.python312Packages.huey ];
 
             # Enable SSH with empty password for automated install
             services.openssh = {
