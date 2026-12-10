@@ -226,8 +226,18 @@ key is made on the server when Tor first starts (`/var/lib/tor/hidden_service`; 
 a new install), the onion's port 443 handed to nginx on `127.0.0.1:7443` only (the app's `/graphql` and `/api`, a page at `/`; not
 8443, which upstream's OpenConnect VPN takes), its own self-signed certificate for the onion address (made again when damaged or
 within 30 days of its end), no SOCKS port — Tor never stands in the way of the first way in: without it nginx starts all the same;
-dev-dashboard's install line proves the onion through Tor at its end and names it with the app's commands. `nix build
-.#checks.x86_64-linux.server` starts that configuration in a VM for a made-up example.org (Nextcloud
+dev-dashboard's install line proves the onion through Tor at its end and names it with the app's commands.
+
+**A new house** (`nixos/sp-wifi-prompt.nix`, dev-dashboard req 213): the server tries the cable and every wifi it has saved by
+itself; when it has had no internet for 2 minutes (no route, or cache.nixos.org's port 443 not answering), its screen shows the
+wifis in range by number (`0`: one not in the list, by its name, such as a hidden one). Pick one and type **its** password (the one
+on the router): it is saved for root only, joined by itself after every later start, and an older saved connection of that wifi
+goes. Behind the prompt the server keeps looking every minute: when a cable or a known wifi works, the prompt closes by itself and
+the screen shows its normal text again. This is the only thing ever typed on the server, and only when it cannot get online by
+itself; it needs a screen and a keyboard (read as a US layout). dev-dashboard's `tools/test_wifi_prompt_vm.sh --flake <backend dir>`
+tests it in a VM with simulated wifi.
+
+`nix build .#checks.x86_64-linux.server` starts that configuration in a VM for a made-up example.org (Nextcloud
 installed, a user made through the API in Kanidm, the login button leading to Kanidm); `bash tests/server_layout.sh` lays
 `/etc/nixos` out as the installer does and evaluates it.
 

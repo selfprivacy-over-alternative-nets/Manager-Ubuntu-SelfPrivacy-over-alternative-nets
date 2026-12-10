@@ -24,7 +24,8 @@ let
 in
 {
   imports = [ ./sp-install-key.nix ./sp-cloudflared.nix ./sp-tailscale.nix ./sp-backup.nix   # sp-backup: restic + rclone, /var/dkim
-    ./sp-onion.nix ];   # the second way in, Tor (dev-dashboard req 209): every installed server is also an onion service
+    ./sp-onion.nix      # the second way in, Tor (dev-dashboard req 209): every installed server is also an onion service
+    ./sp-wifi-prompt.nix ];   # a new house: without internet for 2 minutes, the screen asks for a wifi (dev-dashboard req 213)
 
   # Only a test VM (backend flake: checks.x86_64-linux.server) runs without the install's key.
   options.spServer.testVm = lib.mkEnableOption "a test VM: no install key next to flake.nix";
@@ -44,7 +45,8 @@ in
     configurationLimit = 10;  # the EFI partition (512 MiB) holds the kernels of the last ten system versions
   };
 
-  # ── Network: DHCP on whatever is there — the cable, or the wifi whose connection file the install wrote ────────────────────
+  # ── Network: DHCP on whatever is there — the cable, or the wifi whose connection file the install wrote, or one picked on the
+  # server's screen when it had no internet (sp-wifi-prompt.nix) ─────────────────────────────────────────────────────────────
   networking.networkmanager.enable = true;
   hardware.enableRedistributableFirmware = true;   # wifi chips and CPU microcode need it
 
@@ -153,6 +155,10 @@ in
 
     No password works here: log in over SSH with the key
     of the install (on the computer that wrote the stick).
+
+    No internet for 2 minutes (a new house, a new router)?
+    Then this screen asks for a wifi and ITS password:
+    the one on your router.
     =====================================================
   '';
   } ];

@@ -2,7 +2,8 @@
 # The installed server's /etc/nixos (dev-dashboard req 207), laid out by the installer's own function (installer/sp-install.sh:
 # lay_out_config) for a made-up example.org — once as a UEFI computer, once as a BIOS one — and evaluated as the server builds
 # it: upstream SelfPrivacy's flake template, its pins (server/flake.lock), deployment.nix, our modules in altnet/, userdata.json.
-# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, the onion.
+# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, the onion,
+# the wifi prompt.
 # No disk, no root, no VM: `bash tests/server_layout.sh` from backend/ (a minute; it fetches the pinned inputs once).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,6 +54,9 @@ EOF
       ordered = c.systemd.services."acme-order-renew-example.org".enable;
       onion = c.services.tor.settings.HiddenServicePort;
       torsocks = c.services.tor.client.enable;
+      wifiwatch = c.systemd.services.selfprivacy-online-watch.wantedBy;
+      wifiafter = c.systemd.services.selfprivacy-online-watch.environment.SP_WIFI_AFTER;
+      wifitty = c.systemd.services.selfprivacy-wifi-prompt.serviceConfig.TTYPath;
       toplevel = c.system.build.toplevel.drvPath;
     }' 2>"$work/eval-$FW.err") || { bad "the server does not evaluate:"; tail -15 "$work/eval-$FW.err"; continue; }
   get(){ python3 -c 'import json,sys; v=json.loads(sys.argv[1])[sys.argv[2]]; print(json.dumps(v) if not isinstance(v,str) else v)' "$out" "$1"; }
@@ -73,6 +77,9 @@ EOF
   [ "$(get ordered)" = false ] && ok "no certificate order without a DNS token" || bad "certificate order: $(get ordered)"
   [ "$(get onion)" = '["443 127.0.0.1:7443"]' ] && [ "$(get torsocks)" = false ] \
     && ok "the second way in: an onion service to 127.0.0.1:7443, no Tor client (req 209)" || bad "Tor: $(get onion) client=$(get torsocks)"
+  [ "$(get wifiwatch)" = '["multi-user.target"]' ] && [ "$(get wifiafter)" = 120 ] && [ "$(get wifitty)" = /dev/tty1 ] \
+    && ok "a new house: without internet for 120 s the screen (tty1) asks for a wifi (req 213)" \
+    || bad "wifi prompt: watch=$(get wifiwatch) after=$(get wifiafter) tty=$(get wifitty)"
 done
 echo
 if [ "$fails" = 0 ]; then echo "server_layout: all ok"; else echo "server_layout: $fails FAILED"; exit 1; fi
