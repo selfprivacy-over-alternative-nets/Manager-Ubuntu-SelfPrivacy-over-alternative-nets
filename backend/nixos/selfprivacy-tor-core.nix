@@ -147,7 +147,12 @@ in
       fi
 
       NEED_REGEN=false
-      if [ ! -f "$CERT_DIR/cert.pem" ] || [ ! -f "$CERT_DIR/key.pem" ]; then
+      # Missing, empty or unreadable: a power cut during the first boot leaves the files at 0 bytes (created, not yet
+      # written), and nginx then refuses to start, so neither the .onion nor HTTPS answers.
+      if [ ! -s "$CERT_DIR/cert.pem" ] || [ ! -s "$CERT_DIR/key.pem" ] \
+        || ! openssl x509 -in "$CERT_DIR/cert.pem" -noout 2>/dev/null \
+        || ! openssl pkey -in "$CERT_DIR/key.pem" -noout 2>/dev/null; then
+        echo "TLS certificate missing or unreadable, generating"
         NEED_REGEN=true
       elif [ -n "$ONION_HOST" ]; then
         if ! openssl x509 -in "$CERT_DIR/cert.pem" -noout -text 2>/dev/null | grep -q "$ONION_HOST"; then
@@ -170,6 +175,7 @@ in
         chown root:nginx "$CERT_DIR/key.pem"
         chmod 640 "$CERT_DIR/key.pem"
         chmod 644 "$CERT_DIR/cert.pem"
+        sync "$CERT_DIR/cert.pem" "$CERT_DIR/key.pem"   # on disk before nginx reads them, and across a power cut
         echo "Generated TLS certificate with SAN=$SAN"
       else
         echo "TLS certificate already valid"
