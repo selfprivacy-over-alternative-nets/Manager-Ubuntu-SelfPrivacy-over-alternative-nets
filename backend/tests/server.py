@@ -1,6 +1,7 @@
 # The REAL server's configuration in a VM (backend flake: checks.x86_64-linux.server, dev-dashboard req 207):
 # upstream SelfPrivacy's server configuration + nixos/sp-server.nix, for the made-up example.org.
 import json
+import re
 
 def graphql(query: str) -> dict:
     token = machine.succeed("jq -r .api.token /etc/selfprivacy/secrets.json").strip()
@@ -21,6 +22,27 @@ machine.wait_for_unit("selfprivacy-api.service")
 
 with subtest("the API answers through nginx (the ACME module's self-signed certificate)"):
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://api.example.org/api/version", timeout=300)
+
+with subtest("the second way in, Tor (dev-dashboard req 209): an onion service only; its web server on 127.0.0.1:7443 answers the API"):
+    # (the VM has no internet: Tor cannot publish the address, but makes the key and writes the address all the same)
+    machine.wait_for_unit("tor.service")
+    machine.wait_for_unit("selfprivacy-onion-cert.service")
+    machine.wait_until_succeeds("test -s /var/lib/tor/hidden_service/hostname", timeout=120)
+    onion = machine.succeed("cat /var/lib/tor/hidden_service/hostname").strip()
+    assert re.fullmatch(r"[a-z2-7]{56}\.onion", onion), f"not an onion address: {onion!r}"
+    machine.succeed("test \"$(stat -c %a:%U /var/lib/tor/hidden_service)\" = 700:tor")
+    at = f"--connect-to ::127.0.0.1:7443 https://{onion}"   # (curl resolves no .onion name: RFC 7686)
+    machine.succeed(f"curl --fail --silent --show-error --insecure {at}/api/version")
+    token = machine.succeed("jq -r .api.token /etc/selfprivacy/secrets.json").strip()
+    answer = json.loads(machine.succeed(
+        f"curl --fail --silent --show-error --insecure --header 'Authorization: Bearer {token}' "
+        f"--header 'Content-Type: application/json' --data '{{\"query\": \"{{ api {{ version }} }}\"}}' {at}/graphql"))
+    assert answer.get("data", {}).get("api", {}).get("version"), answer
+    machine.succeed(f"openssl s_client -connect 127.0.0.1:7443 -servername {onion} </dev/null 2>/dev/null"
+                    f" | openssl x509 -noout -ext subjectAltName | grep -qF 'DNS:{onion}'")
+    # no SOCKS port (the server is no Tor client); the onion's web server on loopback only (not 8443: upstream's ocserv)
+    machine.fail("ss -Hltn | awk '{ print $4 }' | grep -qE ':9050$'")
+    machine.succeed("test \"$(ss -Hltn 'sport = :7443' | awk '{ print $4 }' | sort -u)\" = 127.0.0.1:7443")
 
 with subtest("the Tailscale route's one name (made up here) reaches the API; a name nobody set up gets upstream's 404"):
     # Funnel hands nginx the visitor's name, <machine>.<tailnet>.ts.net (nixos/sp-server.nix)
@@ -82,6 +104,12 @@ with subtest("the plug pulled: empty certificate files (as a power cut leaves th
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://api.example.org/api/version", timeout=300)
     machine.succeed("test -s /var/lib/acme/.minica/key.pem && test -s /var/lib/acme/example.org/cert.pem")
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://cloud.example.org/status.php", timeout=300)
+
+with subtest("after the power cut: the same onion address, and it still answers"):
+    machine.wait_for_unit("tor.service")
+    machine.wait_for_unit("selfprivacy-onion-cert.service")
+    assert machine.succeed("cat /var/lib/tor/hidden_service/hostname").strip() == onion, "a new onion address after the power cut"
+    machine.wait_until_succeeds(f"curl --fail --silent --show-error --insecure {at}/api/version", timeout=120)
 
 with subtest("no unit failed"):
     failed = machine.succeed("systemctl list-units --failed --no-legend --plain")

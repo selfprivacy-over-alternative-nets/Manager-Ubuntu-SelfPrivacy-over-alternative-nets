@@ -914,7 +914,7 @@ EOFLAKE
             virtualisation.diskSize = 8192;
             virtualisation.cores = 2;
             networking.hosts."127.0.0.1" = [ "api.example.org" "cloud.example.org" ];
-            environment.systemPackages = [ pkgs.curl pkgs.jq ];
+            environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.openssl ];
             # what the installer writes on a real server (as upstream's own test does it: lib/nixos-test.nix)
             systemd.tmpfiles.settings.test-userdata."/etc/nixos/userdata.json".C = {
               mode = "0600"; user = "root"; group = "root";

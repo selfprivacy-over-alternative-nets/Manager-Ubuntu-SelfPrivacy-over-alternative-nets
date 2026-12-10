@@ -2,7 +2,7 @@
 # The installed server's /etc/nixos (dev-dashboard req 207), laid out by the installer's own function (installer/sp-install.sh:
 # lay_out_config) for a made-up example.org — once as a UEFI computer, once as a BIOS one — and evaluated as the server builds
 # it: upstream SelfPrivacy's flake template, its pins (server/flake.lock), deployment.nix, our modules in altnet/, userdata.json.
-# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH.
+# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, the onion.
 # No disk, no root, no VM: `bash tests/server_layout.sh` from backend/ (a minute; it fetches the pinned inputs once).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,6 +51,8 @@ EOF
       tailscale = c.systemd.services.selfprivacy-tailscaled.unitConfig.ConditionPathExists;
       cloudflared = c.systemd.services.selfprivacy-cloudflared.unitConfig.ConditionPathExists;
       ordered = c.systemd.services."acme-order-renew-example.org".enable;
+      onion = c.services.tor.settings.HiddenServicePort;
+      torsocks = c.services.tor.client.enable;
       toplevel = c.system.build.toplevel.drvPath;
     }' 2>"$work/eval-$FW.err") || { bad "the server does not evaluate:"; tail -15 "$work/eval-$FW.err"; continue; }
   get(){ python3 -c 'import json,sys; v=json.loads(sys.argv[1])[sys.argv[2]]; print(json.dumps(v) if not isinstance(v,str) else v)' "$out" "$1"; }
@@ -69,6 +71,8 @@ EOF
   [ "$(get tailscale)" = /etc/selfprivacy/tailscale ] && [ "$(get cloudflared)" = /etc/selfprivacy/cloudflared.env ] \
     && ok "the Tailscale and Cloudflare services wait for their files" || bad "route services: $(get tailscale) $(get cloudflared)"
   [ "$(get ordered)" = false ] && ok "no certificate order without a DNS token" || bad "certificate order: $(get ordered)"
+  [ "$(get onion)" = '["443 127.0.0.1:7443"]' ] && [ "$(get torsocks)" = false ] \
+    && ok "the second way in: an onion service to 127.0.0.1:7443, no Tor client (req 209)" || bad "Tor: $(get onion) client=$(get torsocks)"
 done
 echo
 if [ "$fails" = 0 ]; then echo "server_layout: all ok"; else echo "server_layout: $fails FAILED"; exit 1; fi

@@ -221,7 +221,13 @@ The installed server: SSH by the install's key only (no password works, on the n
 upstream's services as the app turns them on (Nextcloud from the start; Kanidm for the logins; the app's switches rebuild the
 system); the ACME module's self-signed certificates (no certificate is ordered: no DNS provider's token is given); with a tunnel
 token on the stick, the Cloudflare tunnel as a service (`selfprivacy-cloudflared`, its token in `/etc/selfprivacy/cloudflared.env`,
-root only). `nix build .#checks.x86_64-linux.server` starts that configuration in a VM for a made-up example.org (Nextcloud
+root only); and always the second way in, Tor (`nixos/sp-onion.nix`, dev-dashboard req 209): an onion service whose
+key is made on the server when Tor first starts (`/var/lib/tor/hidden_service`; the same address after every restart, a new one with
+a new install), the onion's port 443 handed to nginx on `127.0.0.1:7443` only (the app's `/graphql` and `/api`, a page at `/`; not
+8443, which upstream's OpenConnect VPN takes), its own self-signed certificate for the onion address (made again when damaged or
+within 30 days of its end), no SOCKS port — Tor never stands in the way of the first way in: without it nginx starts all the same;
+dev-dashboard's install line proves the onion through Tor at its end and names it with the app's commands. `nix build
+.#checks.x86_64-linux.server` starts that configuration in a VM for a made-up example.org (Nextcloud
 installed, a user made through the API in Kanidm, the login button leading to Kanidm); `bash tests/server_layout.sh` lays
 `/etc/nixos` out as the installer does and evaluates it.
 

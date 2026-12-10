@@ -23,7 +23,8 @@ let
   certs = [ domain "root-${domain}" ];
 in
 {
-  imports = [ ./sp-install-key.nix ./sp-cloudflared.nix ./sp-tailscale.nix ./sp-backup.nix ];   # sp-backup: restic + rclone, /var/dkim
+  imports = [ ./sp-install-key.nix ./sp-cloudflared.nix ./sp-tailscale.nix ./sp-backup.nix   # sp-backup: restic + rclone, /var/dkim
+    ./sp-onion.nix ];   # the second way in, Tor (dev-dashboard req 209): every installed server is also an onion service
 
   # Only a test VM (backend flake: checks.x86_64-linux.server) runs without the install's key.
   options.spServer.testVm = lib.mkEnableOption "a test VM: no install key next to flake.nix";
@@ -147,6 +148,8 @@ in
 
     API:  https://api.${domain}/api/version
     Nextcloud:  https://cloud.${domain}
+    Over Tor too: the install's run ends with this
+    server's .onion address (the second way in).
 
     No password works here: log in over SSH with the key
     of the install (on the computer that wrote the stick).
