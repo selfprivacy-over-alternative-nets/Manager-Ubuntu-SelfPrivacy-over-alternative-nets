@@ -20,7 +20,7 @@
 #   (to install again, write the stick again). A stick without that block was not written completely: it does nothing.
 #
 # The install: partition the disk (UEFI: GPT with an EFI partition; BIOS: MBR), copy the configuration from the stick, add
-# the domain, the key and this machine's hardware, nixos-install /etc/nixos#selfprivacy-https (nixos/sp-box.nix), put the
+# the domain, the key and this machine's hardware, nixos-install /etc/nixos#default (upstream's config + nixos/sp-server.nix), put the
 # credentials in place (the Cloudflare tunnel then starts with the server; the wifi is joined), restart into the server.
 #
 #   sp-install run             the install itself (the systemd service; root, and only in the live installer)
@@ -44,7 +44,9 @@ set -euo pipefail
 SP=${SP_STICK_DIR:-/iso/sp}                          # what the stick was given
 RUN=${SP_RUN_DIR:-/run/sp-install}                   # the state, for the screen and for dash
 CONFIG_SRC=${SP_CONFIG_SRC:-/iso/selfprivacy-config}   # the backend flake, as the image carries it
-ATTR=${SP_CONFIG_ATTR:-selfprivacy-https}
+ATTR=${SP_CONFIG_ATTR:-default}   # backend/server/flake.nix: upstream's template names its one system `default` (req 207)
+SERVER_MODULES="sp-server.nix sp-install-key.nix sp-cloudflared.nix sp-tailscale.nix sp-backup.nix"   # → /etc/nixos/altnet/
+STATE_VERSION=26.05
 MNT=${SP_MNT:-/mnt}
 MIN_BYTES=$((16 * 1000 * 1000 * 1000))               # a "16 GB" disk: the system, room to build it, room to grow
 MAX_BIOS_BYTES=$((2 * 1024 * 1024 * 1024 * 1024))    # an MBR partition table ends at 2 TiB
@@ -394,6 +396,55 @@ fs_id(){   # <partition>: nothing when there is no file system to read (blkid th
   { blkid -p -s UUID -o value "$1" 2>/dev/null || true; } | head -1 | tr -d ' \n'
 }
 
+# $MNT/etc/nixos in upstream SelfPrivacy's layout (req 207): its flake template with our pins (the stick's server/), deployment.nix,
+# our modules in altnet/, this install's key, userdata.json. $1: the disk GRUB goes on (BIOS only). (Backend tests/server_layout.sh
+# lays it out with this function too, for a made-up domain, and evaluates it.)
+lay_out_config(){
+  local l
+  mkdir -p "$MNT/etc/nixos/altnet"
+  must "copying the server's configuration from the stick onto the new disk" cp -r "$CONFIG_SRC/server/." "$MNT/etc/nixos/"
+  for l in $SERVER_MODULES; do
+    must "copying $l from the stick onto the new disk" cp "$CONFIG_SRC/nixos/$l" "$MNT/etc/nixos/altnet/$l"
+  done
+  chmod -R u+w "$MNT/etc/nixos"
+  install -m 644 "$SP/authorized_keys" "$MNT/etc/nixos/authorized_keys"
+  printf '%s\n' "$DOMAIN" > "$MNT/etc/nixos/domain"      # what installed_here compares; the system reads userdata.json
+  userdata_file "$1"
+}
+
+# $MNT/etc/nixos/userdata.json: the settings upstream's configuration reads and the app changes later (req 207) — this server's
+# domain, its boot loader, Nextcloud on. (dns.provider: one upstream knows; without its API token in secrets.json no certificate is
+# ordered, nixos/sp-server.nix.) $1: the disk GRUB goes on (BIOS only). hostname stays `selfprivacy`: the Tailscale machine's name.
+userdata_file(){
+  local f="$MNT/etc/nixos/userdata.json" boot loc
+  if [ "$FW" = bios ]; then
+    [[ "$1" =~ ^/dev/[A-Za-z0-9/_.:+-]+$ ]] || fail "the boot disk's name ($1) is not one this installer can write into userdata.json"
+    boot=$(printf '{ "type": "grub-mbr", "device": "%s" }' "$1")
+  else
+    boot='{ "type": "systemd-boot-efi" }'
+  fi
+  loc=$(basename "$ROOT")
+  [[ "$DOMAIN" =~ ^[a-z0-9.-]+$ && "$loc" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "the domain ($DOMAIN) or the partition ($loc) cannot go into userdata.json"
+  ( umask 077; cat > "$f" <<EOJSON
+{
+  "domain": "$DOMAIN",
+  "hostname": "selfprivacy",
+  "timezone": "Etc/UTC",
+  "stateVersion": "$STATE_VERSION",
+  "dns": { "provider": "CLOUDFLARE", "useStagingACME": false },
+  "server": { "provider": "OTHER", "bootloader": $boot },
+  "ssh": { "enable": true, "rootKeys": [] },
+  "sshKeys": [],
+  "users": [],
+  "useBinds": false,
+  "autoUpgrade": { "enable": false, "allowReboot": false },
+  "modules": { "nextcloud": { "enable": true, "location": "$loc" } }
+}
+EOJSON
+  )
+  log "   userdata.json: $DOMAIN, ${boot//\"/}, Nextcloud on (its data on $loc)"
+}
+
 # $MNT/etc/nixos/hardware-configuration.nix: this computer's hardware as nixos-generate-config finds it — but NOT its guess at
 # the file systems. This installer made them, so it writes them itself, by the IDs it reads on the partitions.
 hardware_file(){
@@ -487,19 +538,13 @@ do_install(){
   check_target "$size"
 
   log "-- 3/6  the configuration from the stick, for $DOMAIN, with this install's key and this computer's hardware"
-  mkdir -p "$MNT/etc/nixos"
-  must "copying the configuration from the stick onto the new disk" cp -r "$CONFIG_SRC"/. "$MNT/etc/nixos/"
-  chmod -R u+w "$MNT/etc/nixos"
-  rm -rf "$MNT/etc/nixos/result" "$MNT/etc/nixos/.cache"
-  install -m 644 "$SP/authorized_keys" "$MNT/etc/nixos/authorized_keys"
-  printf '%s\n' "$DOMAIN" > "$MNT/etc/nixos/domain"
   if [ "$FW" = bios ]; then   # GRUB goes on the disk itself; a by-id name stays the same when disk letters change
     for l in /dev/disk/by-id/*; do
       case "$l" in *-part*) continue ;; esac
       if [ "$(readlink -f "$l")" = "$DISK" ]; then byid=$l; break; fi
     done
-    printf '%s\n' "${byid:-$DISK}" > "$MNT/etc/nixos/boot-device"
   fi
+  lay_out_config "${byid:-$DISK}"
   hardware_file
 
   mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
@@ -546,7 +591,7 @@ cmd_run(){
   set_state starting "reading what the stick was given"
   DOMAIN=$(read_domain) || fail "the stick's domain file ($SP/domain) holds no domain name"
   [ -s "$SP/authorized_keys" ] || fail "the stick holds no install key ($SP/authorized_keys)"
-  [ -f "$CONFIG_SRC/flake.nix" ] && [ -f "$CONFIG_SRC/nixos/sp-box.nix" ] || fail "the stick's image has no configuration for a real computer ($CONFIG_SRC/nixos/sp-box.nix)"
+  [ -f "$CONFIG_SRC/server/flake.nix" ] && [ -f "$CONFIG_SRC/nixos/sp-server.nix" ] || fail "the stick's image has no configuration for a real computer ($CONFIG_SRC/server/flake.nix, $CONFIG_SRC/nixos/sp-server.nix)"
   FW=$(firmware)
   log "SelfPrivacy installer — for $DOMAIN, on a $FW computer"
   list_disks      # (first: it waits until this computer's disks are all there)

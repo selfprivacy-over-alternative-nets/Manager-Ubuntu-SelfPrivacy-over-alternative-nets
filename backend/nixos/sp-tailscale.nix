@@ -1,5 +1,5 @@
 # The way in through Tailscale Funnel, when the install takes that route (dev-dashboard `--reach tailscale`, its
-# requirements.md req 203): Tailscale's daemon as a service of THIS system — like the Cloudflare tunnel in sp-box.nix — so
+# requirements.md req 203): Tailscale's daemon as a service of THIS system — like the Cloudflare tunnel (sp-cloudflared.nix) — so
 # it starts whenever the server starts. Before, the route wrote its own unit into /run, which every start empties: after a
 # restart the server was gone from the internet.
 #

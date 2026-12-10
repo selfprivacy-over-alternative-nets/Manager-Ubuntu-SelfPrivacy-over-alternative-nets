@@ -1,0 +1,88 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796214477,
+        "narHash": "sha256-3bA0YD6HvigPzB3zsjIM2Q7KxflxFDV/+CqQG3n7F08=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "02c2b5b48355961ddce5bb2b7d5dd1a56449ed65",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-26.05",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "selfprivacy-nixos-config": "selfprivacy-nixos-config",
+        "sp-module-nextcloud": "sp-module-nextcloud"
+      }
+    },
+    "selfprivacy-api": {
+      "inputs": {
+        "nixpkgs": [
+          "selfprivacy-nixos-config",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796897214,
+        "narHash": "sha256-jmE9didxTlhW+I9NIXk0hGpRpnRpOrei0AjaOunYp2U=",
+        "ref": "tor-support",
+        "rev": "0930f0d6a069b2f7f06e57e154fb81209ec4f6eb",
+        "revCount": 2121,
+        "type": "git",
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-api.git"
+      },
+      "original": {
+        "ref": "tor-support",
+        "type": "git",
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-api.git"
+      }
+    },
+    "selfprivacy-nixos-config": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "selfprivacy-api": "selfprivacy-api"
+      },
+      "locked": {
+        "lastModified": 1796460270,
+        "narHash": "sha256-iHauVuyRTS3VepmFEKLAQqtYEOxJHHvegTFm0vJV+Cw=",
+        "ref": "flakes",
+        "rev": "827123bdcaa7ffbd625932c7ba5c7b3209cdf08a",
+        "revCount": 635,
+        "type": "git",
+        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+      },
+      "original": {
+        "ref": "flakes",
+        "type": "git",
+        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+      }
+    },
+    "sp-module-nextcloud": {
+      "locked": {
+        "dir": "sp-modules/nextcloud",
+        "lastModified": 1796460270,
+        "narHash": "sha256-iHauVuyRTS3VepmFEKLAQqtYEOxJHHvegTFm0vJV+Cw=",
+        "ref": "flakes",
+        "rev": "827123bdcaa7ffbd625932c7ba5c7b3209cdf08a",
+        "revCount": 635,
+        "type": "git",
+        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+      },
+      "original": {
+        "dir": "sp-modules/nextcloud",
+        "ref": "flakes",
+        "type": "git",
+        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

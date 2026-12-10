@@ -206,20 +206,24 @@ onto it afterwards by [dev-dashboard](https://github.com/selfprivacy-over-altern
 the computer that wrote the stick or one under 16 GB; it looks at the disks until two looks agree, again after the 30 seconds, and
 once more right before the erase — the chosen disk must still be there under its name, with the size and serial number it had
 when it was chosen, or nothing is erased; partitions the chosen disk (UEFI: GPT with an EFI partition, systemd-boot; BIOS: MBR,
-GRUB); copies this flake to `/etc/nixos` and writes `domain`, `authorized_keys`, `hardware-configuration.nix` (and, on BIOS,
-`boot-device`) next to `flake.nix` — none of them is ever in git; runs
-`nixos-install --flake /etc/nixos#selfprivacy-https` (`nixos/sp-box.nix`; it downloads the system, so the computer needs its
-network cable, or the stick's wifi); puts the wifi connection and the tunnel token in place; marks the stick as used; restarts
-into the server.
+GRUB); lays out `/etc/nixos` as on every upstream SelfPrivacy server — `server/` of this repo (upstream's `flake.nix` template,
+its `flake.lock`, `deployment.nix`), `nixos/` as `altnet/`, and, never in git, `userdata.json` (the domain, the boot loader,
+Nextcloud on), `authorized_keys`, `domain` and `hardware-configuration.nix`; runs `nixos-install --flake /etc/nixos#default`
+(upstream's configuration + `nixos/sp-server.nix`: the sources it names are on the stick, the packages come from
+cache.nixos.org, so the computer needs its network cable, or the stick's wifi); puts the wifi connection and the tunnel token in
+place; marks the stick as used; restarts into the server.
 A stick that has done its install holds no credential any more and **never erases a disk again** (to install again, write it
 again). A stick that starts the computer it has installed (its firmware prefers the stick) says so and restarts from the disk as
 soon as the stick is pulled out.
 
 The installed server: SSH by the install's key only (no password works, on the network or on the screen); NetworkManager
 (cable, or the wifi from the stick); its own API token, made on the server at its first start (`/etc/selfprivacy/secrets.json`);
-a self-signed certificate for the domain and its subdomains; with a tunnel token on the stick, the Cloudflare tunnel as a
-service (`selfprivacy-cloudflared`, its token in `/etc/selfprivacy/cloudflared.env`, root only). `nixosConfigurations.selfprivacy-https`
-refuses to build without the `domain` file — there is no built-in name to fall back on.
+upstream's services as the app turns them on (Nextcloud from the start; Kanidm for the logins; the app's switches rebuild the
+system); the ACME module's self-signed certificates (no certificate is ordered: no DNS provider's token is given); with a tunnel
+token on the stick, the Cloudflare tunnel as a service (`selfprivacy-cloudflared`, its token in `/etc/selfprivacy/cloudflared.env`,
+root only). `nix build .#checks.x86_64-linux.server` starts that configuration in a VM for a made-up example.org (Nextcloud
+installed, a user made through the API in Kanidm, the login button leading to Kanidm); `bash tests/server_layout.sh` lays
+`/etc/nixos` out as the installer does and evaluates it.
 
 What dev-dashboard reads over SSH while the stick installs: `sp-install status` (state, detail, domain, firmware, choice),
 `sp-install disks`, `sp-install answer <the disk's name or serial number>`, `sp-install follow [line]` (its last line says how the

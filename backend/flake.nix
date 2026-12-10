@@ -10,6 +10,15 @@
       url = "git+https://github.com/selfprivacy-over-alternative-nets/selfprivacy-api.git?ref=tor-support";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Upstream SelfPrivacy's own server configuration (dev-dashboard req 207): the REAL server is built from it — its services
+    # (Nextcloud first), Kanidm, nginx, the API's NixOS module — with OUR API and nixpkgs, plus nixos/sp-server.nix. Read only: we
+    # never push there. backend/server/ is the installed /etc/nixos (its flake.lock pins the same revisions as this one).
+    selfprivacy-nixos-config = {
+      url = "git+https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git?ref=flakes";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.selfprivacy-api.follows = "selfprivacy-api";
+    };
   };
 
   # Integrated services for Tor operation (no SSO required):
@@ -19,7 +28,7 @@
   # Services requiring SSO (will need auth bypass for Tor):
   # - nextcloud, gitea, matrix, bitwarden, pleroma
 
-  outputs = { self, nixpkgs, selfprivacy-api }:
+  outputs = { self, nixpkgs, selfprivacy-api, selfprivacy-nixos-config }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
@@ -52,6 +61,39 @@
         };
         configPathsNeeded = [];
         options = {};
+      };
+
+      # ── The REAL server's parts (dev-dashboard req 207) ─────────────────────────────────────────────────────────────────────
+      # upstream's service modules, by name, as the installed server's flake gets them (its sp-module-<name> inputs)
+      spModule = name: (import "${selfprivacy-nixos-config}/sp-modules/${name}/flake.nix").outputs { };
+      # what upstream's nixosConfigurations-fun calls (lib/nixos-system.nix), which also hands back the modules (for a VM test)
+      spServerParts = { userdata, hardware, testVm ? false }:
+        import "${selfprivacy-nixos-config}/lib/nixos-system.nix" {
+          inputs = selfprivacy-nixos-config.inputs // { self = selfprivacy-nixos-config; };
+        } {
+          inherit userdata;
+          topLevelFlake = self;
+          spModules = { nextcloud = spModule "nextcloud"; };
+          extraModules = [
+            hardware
+            ./nixos/sp-server.nix
+            { spServer.testVm = testVm; nixpkgs.hostPlatform = system; }
+          ];
+        };
+      # userdata.json as the installer writes it (installer/sp-install.sh), for a made-up domain
+      spExampleUserdata = {
+        domain = "example.org";
+        hostname = "example";
+        timezone = "Etc/UTC";
+        stateVersion = "26.05";
+        dns = { provider = "CLOUDFLARE"; useStagingACME = false; };   # upstream knows four; without its token no order is made (sp-server.nix)
+        server = { provider = "OTHER"; bootloader = { type = "none"; }; };
+        ssh = { enable = true; rootKeys = [ ]; };
+        sshKeys = [ ];
+        users = [ ];
+        useBinds = false;
+        autoUpgrade = { enable = false; allowReboot = false; };
+        modules = { nextcloud = { enable = true; location = "sda"; }; };
       };
 
       # SelfPrivacy module for Tor-only testing with integrated services
@@ -796,36 +838,6 @@ EOFLAKE
         ];
       };
 
-      # A REAL computer, installed from the stick, for YOUR domain (dev-dashboard req 193): the HTTPS core + nixos/sp-box.nix
-      # (+ nixos/sp-tailscale.nix: the Tailscale route's service, which starts with the server once that route is taken — req 203;
-      # + nixos/sp-backup.nix: restic and rclone for the API's backups to Backblaze B2 — req 205).
-      # The install copies this flake to the target's /etc/nixos and writes next to flake.nix (never in git): `domain`,
-      # `authorized_keys`, `hardware-configuration.nix` and, on a BIOS computer, `boot-device` — see nixos/sp-box.nix.
-      # There is no built-in domain: without the `domain` file this configuration refuses to build.
-      nixosConfigurations.selfprivacy-https = nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = {
-          selfprivacy-api-package = selfprivacy-api.packages.${system}.default;
-          selfprivacy-domain =
-            let
-              f = ./domain;
-              d = if builtins.pathExists f then nixpkgs.lib.toLower (nixpkgs.lib.trim (builtins.readFile f)) else "";
-            in
-            if d == "" then
-              throw "SelfPrivacy: no domain. Write the server's public name (like example.org) into the file `domain` next to flake.nix; dev-dashboard's install does it from --domain."
-            else if builtins.match "([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}" d == null then
-              throw "SelfPrivacy: the file `domain` next to flake.nix holds '${d}', which is not a domain name (like example.org)."
-            else d;
-        };
-        modules = [
-          (import ./nixos/selfprivacy-https-core.nix)
-          ./nixos/sp-install-key.nix
-          ./nixos/sp-box.nix
-          ./nixos/sp-tailscale.nix
-          ./nixos/sp-backup.nix
-        ];
-      };
-
       # NixOS configuration for installation
       nixosConfigurations.selfprivacy-tor-vm = nixpkgs.lib.nixosSystem {
         inherit system;
@@ -847,6 +859,76 @@ EOFLAKE
           })
         ];
       };
+
+      # ── The REAL server (dev-dashboard req 207): upstream SelfPrivacy's server configuration + nixos/sp-server.nix ───────────
+      # backend/server/flake.nix builds the installed one (nixosConfigurations.default, from /etc/nixos); these build the same
+      # thing from THIS flake's pins for a made-up example.org, to evaluate it and to start it in a VM.
+      nixosConfigurations.sp-server-example = (spServerParts {
+        userdata = spExampleUserdata // { server = spExampleUserdata.server // { bootloader = { type = "grub-mbr"; device = "/dev/sda"; }; }; };
+        hardware = { fileSystems."/" = { device = "/dev/sda1"; fsType = "ext4"; }; };
+        testVm = true;
+      }).system;
+
+      # backend/server/flake.lock (the installed server's pins) holds the revisions this flake.lock holds — nixpkgs, upstream's
+      # configuration and its Nextcloud module (one commit), our API — so the stick's image and the server agree. The content
+      # hashes too: then they are the same store paths, and the image carries them (isoImage.storeContents below).
+      # `nix build .#checks.x86_64-linux.server-pins` (seconds; after `nix flake update` here, run `nix flake update` in server/).
+      checks.x86_64-linux.server-pins =
+        let
+          nodesOf = f: (builtins.fromJSON (builtins.readFile f)).nodes;
+          here = nodesOf ./flake.lock;
+          there = nodesOf ./server/flake.lock;
+          rev = nodes: name: if nodes ? ${name} then "${nodes.${name}.locked.rev} ${nodes.${name}.locked.narHash}" else "(not in the lock)";
+          pairs = [
+            { what = "nixpkgs"; a = rev here "nixpkgs"; b = rev there "nixpkgs"; }
+            { what = "selfprivacy-api"; a = rev here "selfprivacy-api"; b = rev there "selfprivacy-api"; }
+            { what = "selfprivacy-nixos-config"; a = rev here "selfprivacy-nixos-config"; b = rev there "selfprivacy-nixos-config"; }
+            { what = "sp-module-nextcloud"; a = rev here "selfprivacy-nixos-config"; b = rev there "sp-module-nextcloud"; }
+          ];
+          bad = builtins.filter (p: p.a != p.b) pairs;
+        in
+        if bad == [ ] then pkgs.runCommand "server-pins" { } "touch $out"
+        else throw ("backend/server/flake.lock pins other revisions than backend/flake.lock: "
+          + nixpkgs.lib.concatMapStringsSep ", " (p: "${p.what} ${p.b} (here ${p.a})") bad);
+
+      # The server in a VM: it starts, nginx answers for api. and cloud., Nextcloud is installed, Kanidm runs, the API lists
+      # Nextcloud as enabled and running, and no unit failed. `nix build .#checks.x86_64-linux.server` (KVM, about 10 minutes).
+      checks.x86_64-linux.server =
+        let
+          parts = spServerParts {
+            userdata = spExampleUserdata;
+            hardware = { };
+            testVm = true;
+          };
+        in
+        pkgs.testers.runNixOSTest {
+          name = "selfprivacy-server-nextcloud";
+          node.specialArgs = parts.specialArgs;
+          node.pkgsReadOnly = false;
+          nodes.machine = { config, ... }: {
+            imports = parts.modules;
+            virtualisation.memorySize = 4096;
+            virtualisation.diskSize = 8192;
+            virtualisation.cores = 2;
+            networking.hosts."127.0.0.1" = [ "api.example.org" "cloud.example.org" ];
+            environment.systemPackages = [ pkgs.curl pkgs.jq ];
+            # what the installer writes on a real server (as upstream's own test does it: lib/nixos-test.nix)
+            systemd.tmpfiles.settings.test-userdata."/etc/nixos/userdata.json".C = {
+              mode = "0600"; user = "root"; group = "root";
+              argument = toString (pkgs.writeText "userdata.json" (builtins.toJSON spExampleUserdata));
+            };
+            # … and the server's flake.nix, where the API reads which services are installed (its sp-module-<name> inputs)
+            systemd.tmpfiles.settings.test-userdata."/etc/nixos/flake.nix".C = {
+              mode = "0644"; user = "root"; group = "root";
+              argument = toString ./server/flake.nix;
+            };
+            # A VM has no internet: Nextcloud's setup takes its login app (user_oidc) from nixpkgs instead of the app store
+            # (a real server downloads it, as upstream's module does).
+            services.nextcloud.extraApps = { inherit (config.services.nextcloud.package.packages.apps) user_oidc; };
+            services.nextcloud.appstoreEnable = true;
+          };
+          testScript = builtins.readFile ./tests/server.py;
+        };
 
       # Build ISO installer
       packages.${system}.default = (nixpkgs.lib.nixosSystem {
@@ -875,7 +957,11 @@ EOFLAKE
             # cache.selfprivacy.org). Without this the server compiled strawberry-graphql, cross-web and their test inputs
             # itself, and a timing test failed on a slower machine (2026-12-10, blessed: 1.73 s > 1.15 s). nixos-install
             # takes what the live system's store already holds. huey: the worker's environment adds it (selfprivacy-https-core.nix).
-            isoImage.storeContents = [ selfprivacy-api.packages.${system}.default pkgs.python312Packages.huey ];
+            isoImage.storeContents = [ selfprivacy-api.packages.${system}.default pkgs.python312Packages.huey ]
+              # … and the sources the installed server's flake (server/flake.lock) names: the same revisions as this flake's
+              # inputs (checks.server-pins), so the same store paths. nixos-install finds them here and fetches none of them —
+              # nothing goes to git.selfprivacy.org (upstream's Nextcloud module) during the install.
+              ++ [ nixpkgs.outPath selfprivacy-api.outPath selfprivacy-nixos-config.outPath ];
 
             # The live installer never imports a ZFS pool as its root (its root is the image itself), so the coming default
             # (false from 26.11 on) changes nothing here — and nixpkgs stops warning about it every time the image is evaluated.

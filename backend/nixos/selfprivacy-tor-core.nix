@@ -67,6 +67,7 @@ in
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
     environment = {
+      SELFPRIVACY_USERS = "json";   # no Kanidm here: the API keeps its users in userdata.json (its fork; dev-dashboard req 207)
       HOME = "/root";
       PYTHONUNBUFFERED = "1";
     };
@@ -94,6 +95,7 @@ in
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
     environment = {
+      SELFPRIVACY_USERS = "json";   # no Kanidm here: the API keeps its users in userdata.json (its fork; dev-dashboard req 207)
       HOME = "/root";
       PYTHONUNBUFFERED = "1";
     };

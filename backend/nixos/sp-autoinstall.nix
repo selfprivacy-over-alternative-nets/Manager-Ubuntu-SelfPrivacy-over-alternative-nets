@@ -1,8 +1,8 @@
 # The stick installs by itself (dev-dashboard req 193). dev-dashboard's USB chain puts what the install needs on the stick:
 # /sp/domain, /sp/authorized_keys, /sp/disk, /sp/never-erase, /sp/secrets and one block after the image (all described in
 # ../installer/sp-install.sh). With `domain` there, the live installer starts that script at boot: nothing is typed on this
-# computer — it asks for the disk to erase only when it cannot tell by itself — and it installs
-# nixosConfigurations.selfprivacy-https (nixos/sp-box.nix) for that domain and restarts into it.
+# computer — it asks for the disk to erase only when it cannot tell by itself — and it installs upstream SelfPrivacy's server
+# configuration with nixos/sp-server.nix (server/ → /etc/nixos, nixosConfigurations.default) for that domain and restarts into it.
 # Without /sp/domain nothing here runs: the plain image stays the installer it was (the VM flows use it that way).
 { config, lib, pkgs, ... }:
 let

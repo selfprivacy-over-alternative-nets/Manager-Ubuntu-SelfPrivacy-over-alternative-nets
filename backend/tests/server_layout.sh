@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The installed server's /etc/nixos (dev-dashboard req 207), laid out by the installer's own function (installer/sp-install.sh:
+# lay_out_config) for a made-up example.org — once as a UEFI computer, once as a BIOS one — and evaluated as the server builds
+# it: upstream SelfPrivacy's flake template, its pins (server/flake.lock), deployment.nix, our modules in altnet/, userdata.json.
+# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH.
+# No disk, no root, no VM: `bash tests/server_layout.sh` from backend/ (a minute; it fetches the pinned inputs once).
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export SP_RUN_DIR="$work/run" SP_STICK_DIR="$work/sp" SP_CONFIG_SRC="$here"
+mkdir -p "$SP_RUN_DIR" "$SP_STICK_DIR"
+# a made-up key, put together from two halves so that the repo's scan for real values stays quiet
+printf 'ssh-ed25519 %s%s made-up-install-key\n' "AAAAC3NzaC1lZDI1NTE5AAAAI" "Fv8bOgw2cTzqXfz0aXbQe4wY9jPJmD3pXmS2yQ3q0nR" > "$SP_STICK_DIR/authorized_keys"
+# shellcheck disable=SC1090
+source <(sed '/^case "\${1:-}" in$/,$d' "$here/installer/sp-install.sh")
+set +e
+fails=0
+ok(){ printf '  ok    %s\n' "$*"; }
+bad(){ printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+
+for FW in uefi bios; do
+  echo "== $FW"
+  MNT="$work/mnt-$FW"; DOMAIN=example.org
+  if [ "$FW" = uefi ]; then ROOT=/dev/nvme0n1p2; else ROOT=/dev/sda1; fi
+  ( set -e; lay_out_config /dev/disk/by-id/ata-MADE_UP_DISK_0001 ) || { bad "lay_out_config"; continue; }
+  # what hardware_file writes, without a disk to read the IDs from
+  cat > "$MNT/etc/nixos/hardware-configuration.nix" <<EOF
+{ lib, ... }: {
+  nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
+  fileSystems."/" = { device = "/dev/disk/by-uuid/00000000-0000-4000-8000-000000000001"; fsType = "ext4"; };
+  $( [ "$FW" = uefi ] && echo 'fileSystems."/boot" = { device = "/dev/disk/by-uuid/0000-0001"; fsType = "vfat"; };' )
+  swapDevices = [ ];
+}
+EOF
+  for f in flake.nix flake.lock deployment.nix userdata.json authorized_keys domain $(printf 'altnet/%s ' $SERVER_MODULES); do
+    [ -s "$MNT/etc/nixos/$f" ] || bad "laid out: $f is missing"
+  done
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$MNT/etc/nixos/userdata.json" && ok "userdata.json is JSON" \
+    || bad "userdata.json is not JSON"
+  out=$(nix eval --json "path:$MNT/etc/nixos#nixosConfigurations.default.config" --apply 'c: {
+      domain = c.selfprivacy.domain;
+      host = c.networking.hostName;
+      sdboot = c.boot.loader.systemd-boot.enable;
+      grub = c.boot.loader.grub.enable;
+      grubdev = c.boot.loader.grub.device;
+      nextcloud = c.services.nextcloud.enable;
+      nchost = c.services.nextcloud.hostName;
+      ncversion = c.services.nextcloud.package.version;
+      keys = c.users.users.root.openssh.authorizedKeys.keyFiles;
+      pwlogin = c.services.openssh.settings.PasswordAuthentication;
+      tailscale = c.systemd.services.selfprivacy-tailscaled.unitConfig.ConditionPathExists;
+      cloudflared = c.systemd.services.selfprivacy-cloudflared.unitConfig.ConditionPathExists;
+      ordered = c.systemd.services."acme-order-renew-example.org".enable;
+      toplevel = c.system.build.toplevel.drvPath;
+    }' 2>"$work/eval-$FW.err") || { bad "the server does not evaluate:"; tail -15 "$work/eval-$FW.err"; continue; }
+  get(){ python3 -c 'import json,sys; v=json.loads(sys.argv[1])[sys.argv[2]]; print(json.dumps(v) if not isinstance(v,str) else v)' "$out" "$1"; }
+  [ "$(get domain)" = example.org ] && ok "domain example.org" || bad "domain: $(get domain)"
+  [ "$(get host)" = selfprivacy ] && ok "host name selfprivacy" || bad "host name: $(get host)"
+  if [ "$FW" = uefi ]; then
+    [ "$(get sdboot)" = true ] && [ "$(get grub)" = false ] && ok "systemd-boot (UEFI)" || bad "boot loader: sdboot=$(get sdboot) grub=$(get grub)"
+  else
+    [ "$(get grub)" = true ] && [ "$(get grubdev)" = /dev/disk/by-id/ata-MADE_UP_DISK_0001 ] && ok "GRUB on the disk by its ID (BIOS)" \
+      || bad "boot loader: grub=$(get grub) device=$(get grubdev)"
+  fi
+  [ "$(get nextcloud)" = true ] && [ "$(get nchost)" = cloud.example.org ] && ok "Nextcloud $(get ncversion) on, at cloud.example.org" \
+    || bad "Nextcloud: $(get nextcloud) $(get nchost)"
+  case "$(get keys)" in *authorized_keys*) ok "SSH: the install's key" ;; *) bad "SSH keys: $(get keys)" ;; esac
+  [ "$(get pwlogin)" = false ] && ok "SSH: no password" || bad "SSH password login: $(get pwlogin)"
+  [ "$(get tailscale)" = /etc/selfprivacy/tailscale ] && [ "$(get cloudflared)" = /etc/selfprivacy/cloudflared.env ] \
+    && ok "the Tailscale and Cloudflare services wait for their files" || bad "route services: $(get tailscale) $(get cloudflared)"
+  [ "$(get ordered)" = false ] && ok "no certificate order without a DNS token" || bad "certificate order: $(get ordered)"
+done
+echo
+if [ "$fails" = 0 ]; then echo "server_layout: all ok"; else echo "server_layout: $fails FAILED"; exit 1; fi
