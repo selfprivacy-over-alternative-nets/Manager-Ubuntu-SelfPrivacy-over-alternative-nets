@@ -1,4 +1,4 @@
 [submodule "flutter-app/selfprivacy.org.app"]
 	path = flutter-app/selfprivacy.org.app
-	url = git@github.com:selfprivacy-over-alternative-nets/SelfPrivacy-Flutter-Ubuntu-and-Android-App-Over-Alternative-Nets.git
+	url = git@github.com:selfprivacy-over-alternative-nets/selfprivacy.org.app.git
 	branch = main
