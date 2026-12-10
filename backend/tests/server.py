@@ -1,18 +1,6 @@
-# The REAL server's configuration in a VM (backend flake: checks.x86_64-linux.server, dev-dashboard req 207):
-# upstream SelfPrivacy's server configuration + nixos/sp-server.nix, for the made-up example.org.
-import json
-import re
-
-def graphql(query: str) -> dict:
-    token = machine.succeed("jq -r .api.token /etc/selfprivacy/secrets.json").strip()
-    body = json.dumps({"query": query}).replace("'", "'\\''")
-    answer = json.loads(machine.succeed(
-        "curl --fail --silent --show-error --insecure "
-        f"--header 'Authorization: Bearer {token}' --header 'Content-Type: application/json' "
-        f"--data '{body}' https://api.example.org/graphql"))
-    assert "errors" not in answer, answer
-    return answer["data"]
-
+# The REAL server's configuration in a VM (backend flake: checks.x86_64-linux.server, dev-dashboard req 207): upstream SelfPrivacy's
+# server configuration (our fork: selfprivacy-nixos-config) + nixos/sp-server.nix, for the made-up example.org, as our install
+# line installs it: Tor on, Nextcloud with an onion address of its own (req 214). Helpers: tests/server_lib.py.
 
 machine.start()
 machine.wait_for_unit("multi-user.target", timeout=900)
@@ -23,26 +11,21 @@ machine.wait_for_unit("selfprivacy-api.service")
 with subtest("the API answers through nginx (the ACME module's self-signed certificate)"):
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://api.example.org/api/version", timeout=300)
 
-with subtest("the second way in, Tor (dev-dashboard req 209): an onion service only; its web server on 127.0.0.1:7443 answers the API"):
-    # (the VM has no internet: Tor cannot publish the address, but makes the key and writes the address all the same)
+with subtest("Tor (dev-dashboard req 209, 214): an onion service only; the API's onion answers the API, for its address only"):
     machine.wait_for_unit("tor.service")
-    machine.wait_for_unit("selfprivacy-onion-cert.service")
-    machine.wait_until_succeeds("test -s /var/lib/tor/hidden_service/hostname", timeout=120)
-    onion = machine.succeed("cat /var/lib/tor/hidden_service/hostname").strip()
-    assert re.fullmatch(r"[a-z2-7]{56}\.onion", onion), f"not an onion address: {onion!r}"
-    machine.succeed("test \"$(stat -c %a:%U /var/lib/tor/hidden_service)\" = 700:tor")
-    at = f"--connect-to ::127.0.0.1:7443 https://{onion}"   # (curl resolves no .onion name: RFC 7686)
-    machine.succeed(f"curl --fail --silent --show-error --insecure {at}/api/version")
+    api_onion = onion_of("selfprivacy-api")
+    machine.succeed("test \"$(stat -c %a:%U /var/lib/tor/onion/selfprivacy-api)\" = 700:tor")
+    onion_answers("selfprivacy-api", "/api/version")
     token = machine.succeed("jq -r .api.token /etc/selfprivacy/secrets.json").strip()
     answer = json.loads(machine.succeed(
         f"curl --fail --silent --show-error --insecure --header 'Authorization: Bearer {token}' "
-        f"--header 'Content-Type: application/json' --data '{{\"query\": \"{{ api {{ version }} }}\"}}' {at}/graphql"))
+        f"--header 'Content-Type: application/json' --data '{{\"query\": \"{{ api {{ version }} }}\"}}' "
+        f"{at_onion('selfprivacy-api', api_onion)}/graphql"))
     assert answer.get("data", {}).get("api", {}).get("version"), answer
-    machine.succeed(f"openssl s_client -connect 127.0.0.1:7443 -servername {onion} </dev/null 2>/dev/null"
-                    f" | openssl x509 -noout -ext subjectAltName | grep -qF 'DNS:{onion}'")
-    # no SOCKS port (the server is no Tor client); the onion's web server on loopback only (not 8443: upstream's ocserv)
+    # what the public name keeps to itself, the onion too
+    assert http_code(f"{at_onion('selfprivacy-api', api_onion)}/internal") == "403"
+    # no SOCKS port: the server is no Tor client
     machine.fail("ss -Hltn | awk '{ print $4 }' | grep -qE ':9050$'")
-    machine.succeed("test \"$(ss -Hltn 'sport = :7443' | awk '{ print $4 }' | sort -u)\" = 127.0.0.1:7443")
 
 with subtest("the Tailscale route's one name (made up here) reaches the API; a name nobody set up gets upstream's 404"):
     # Funnel hands nginx the visitor's name, <machine>.<tailnet>.ts.net (nixos/sp-server.nix)
@@ -65,11 +48,28 @@ with subtest("Nextcloud is installed and answers at cloud."):
     assert status.get("installed") is True, status
     print("Nextcloud", status.get("versionstring"))
 
+with subtest("Nextcloud has an onion address of its own (its `onion` setting), answering for that address only"):
+    nc_onion = onion_of("nextcloud")
+    assert nc_onion != api_onion, "Nextcloud and the API share an onion address"
+    status = json.loads(onion_answers("nextcloud", "/status.php"))
+    assert status.get("installed") is True, status
+    # Nextcloud trusts the onion name (trusted_domains: *.onion; nginx lets only the real address through)
+    page = machine.succeed(f"curl --silent --insecure --output /dev/null --write-out '%{{http_code}}' {at_onion('nextcloud', nc_onion)}/login").strip()
+    assert page in ("200", "302", "303"), f"Nextcloud's login page over its onion: {page}"
+
 with subtest("the API knows Nextcloud: enabled and running"):
     services = {s["id"]: s for s in graphql("query { services { allServices { id isEnabled status } } }")["services"]["allServices"]}
     print("services:", {k: (v["isEnabled"], v["status"]) for k, v in services.items()})
     assert services.get("nextcloud", {}).get("isEnabled") is True, services
     assert services["nextcloud"]["status"] == "ACTIVE", services
+
+with subtest("the API tells the app both onion addresses: its own (Server ▸ Settings) and Nextcloud's link"):
+    told = api_tor()
+    print("the API on Tor:", told)
+    assert told["tor"] == {"enable": True, "onionAddress": api_onion}, told
+    assert told["onionUrls"].get("nextcloud") == f"https://{nc_onion}", told
+    others = {k: v for k, v in told["onionUrls"].items() if k not in ("nextcloud", "selfprivacy-api")}
+    assert not any(others.values()), f"an onion link for a service without an onion: {others}"
 
 with subtest("a user made through the API lives in Kanidm, in Nextcloud's group"):
     made = graphql('mutation { users { createUser(user: {username: "alice"}) { success code message } } }')
@@ -97,6 +97,7 @@ with subtest("Nextcloud's login button leads to Kanidm (it read Kanidm's OpenID 
 
 with subtest("the plug pulled: empty certificate files (as a power cut leaves them) are made again, the API answers"):
     machine.succeed("for f in /var/lib/acme/.minica/key.pem /var/lib/acme/.minica/cert.pem /var/lib/acme/example.org/*.pem; do : > $f; done")
+    machine.succeed(": > /var/lib/selfprivacy-onion/nextcloud/key.pem")
     machine.crash()
     machine.start()
     machine.wait_for_unit("nginx.service", timeout=600)
@@ -105,12 +106,15 @@ with subtest("the plug pulled: empty certificate files (as a power cut leaves th
     machine.succeed("test -s /var/lib/acme/.minica/key.pem && test -s /var/lib/acme/example.org/cert.pem")
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://cloud.example.org/status.php", timeout=300)
 
-with subtest("after the power cut: the same onion address, and it still answers"):
+with subtest("after the power cut: the same onion addresses, a damaged certificate made again, and both still answer"):
     machine.wait_for_unit("tor.service")
-    machine.wait_for_unit("selfprivacy-onion-cert.service")
-    assert machine.succeed("cat /var/lib/tor/hidden_service/hostname").strip() == onion, "a new onion address after the power cut"
-    machine.wait_until_succeeds(f"curl --fail --silent --show-error --insecure {at}/api/version", timeout=120)
+    assert onion_of("selfprivacy-api") == api_onion, "a new address for the API after the power cut"
+    assert onion_of("nextcloud") == nc_onion, "a new address for Nextcloud after the power cut"
+    onion_answers("selfprivacy-api", "/api/version")
+    onion_answers("nextcloud", "/status.php")
+
+with subtest("the server's screen names the second way in"):
+    machine.succeed("grep -q 'Over Tor too' /etc/issue")
 
 with subtest("no unit failed"):
-    failed = machine.succeed("systemctl list-units --failed --no-legend --plain")
-    assert not failed.strip(), f"failed units:\n{failed}"
+    no_failed_units()

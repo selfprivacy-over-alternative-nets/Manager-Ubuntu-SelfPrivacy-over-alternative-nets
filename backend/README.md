@@ -221,12 +221,16 @@ The installed server: SSH by the install's key only (no password works, on the n
 upstream's services as the app turns them on (Nextcloud from the start; Kanidm for the logins; the app's switches rebuild the
 system); the ACME module's self-signed certificates (no certificate is ordered: no DNS provider's token is given); with a tunnel
 token on the stick, the Cloudflare tunnel as a service (`selfprivacy-cloudflared`, its token in `/etc/selfprivacy/cloudflared.env`,
-root only); and always the second way in, Tor (`nixos/sp-onion.nix`, dev-dashboard req 209): an onion service whose
-key is made on the server when Tor first starts (`/var/lib/tor/hidden_service`; the same address after every restart, a new one with
-a new install), the onion's port 443 handed to nginx on `127.0.0.1:7443` only (the app's `/graphql` and `/api`, a page at `/`; not
-8443, which upstream's OpenConnect VPN takes), its own self-signed certificate for the onion address (made again when damaged or
-within 30 days of its end), no SOCKS port — Tor never stands in the way of the first way in: without it nginx starts all the same;
-dev-dashboard's install line proves the onion through Tor at its end and names it with the app's commands.
+root only); and the second way in, Tor, unless the install line said `--no-tor` (dev-dashboard req 209, req 214): upstream's
+configuration's own setting in our fork of it (`selfprivacy-over-alternative-nets/selfprivacy-nixos-config`, `tor/tor.nix`,
+`selfprivacy.tor.enable` = userdata.json `"tor": {"enable"}`, written by the installer from the stick's `/sp/tor`; the app's Server ▸
+Settings switches it later). While on: the API at an onion address of its own, its key made on the server when Tor first starts
+(`/var/lib/tor/onion/selfprivacy-api`; the same address after every restart and after Tor was off, a new one with a new install),
+port 443 handed to a copy of the API's nginx block on `127.0.0.1:7443` only (not 8443, which upstream's OpenConnect VPN takes);
+Nextcloud at one of its own (its `onion` setting, on from the stick with Tor) on `127.0.0.1:7444`; each with its own self-signed
+certificate for its address (made again when damaged or within 30 days of its end), answering for that address only; no SOCKS port
+— Tor never stands in the way of the first way in: without it nginx starts all the same; dev-dashboard's install line proves the
+onion through Tor at its end and names it with the app's commands.
 
 **A new house** (`nixos/sp-wifi-prompt.nix`, dev-dashboard req 213): the server tries the cable and every wifi it has saved by
 itself; when it has had no internet for 2 minutes (no route, or cache.nixos.org's port 443 not answering), its screen shows the

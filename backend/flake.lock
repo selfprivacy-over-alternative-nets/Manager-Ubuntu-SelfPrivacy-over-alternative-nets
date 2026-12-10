@@ -30,11 +30,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796912673,
-        "narHash": "sha256-6BPtVng6jii5AUtbhcw8hVyISJNu5uwygPfDS9vvgjY=",
+        "lastModified": 1796936541,
+        "narHash": "sha256-U0zmITwKcoV7M+ham2Ll7AciV3GJp2oPHlTXKxO+h+8=",
         "ref": "tor-support",
-        "rev": "4f750469f1cbec239f72707947266f7bf31aa137",
-        "revCount": 2123,
+        "rev": "19be1573131c1605123a3995a4d8d51f0a607326",
+        "revCount": 2124,
         "type": "git",
         "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-api.git"
       },
@@ -54,18 +54,18 @@
         ]
       },
       "locked": {
-        "lastModified": 1796460270,
-        "narHash": "sha256-iHauVuyRTS3VepmFEKLAQqtYEOxJHHvegTFm0vJV+Cw=",
+        "lastModified": 1796935978,
+        "narHash": "sha256-7NqmnyG+BsNUXaYCwr3+sV6vPMIkFTYk8bxmyp7Ya5A=",
         "ref": "flakes",
-        "rev": "827123bdcaa7ffbd625932c7ba5c7b3209cdf08a",
-        "revCount": 635,
+        "rev": "2726c728aae6f8c1c78a3572a2bbf8eb23c8284a",
+        "revCount": 636,
         "type": "git",
-        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
       },
       "original": {
         "ref": "flakes",
         "type": "git",
-        "url": "https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git"
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
       }
     }
   },

@@ -24,7 +24,6 @@ let
 in
 {
   imports = [ ./sp-install-key.nix ./sp-cloudflared.nix ./sp-tailscale.nix ./sp-backup.nix   # sp-backup: restic + rclone, /var/dkim
-    ./sp-onion.nix      # the second way in, Tor (dev-dashboard req 209): every installed server is also an onion service
     ./sp-wifi-prompt.nix ];   # a new house: without internet for 2 minutes, the screen asks for a wifi (dev-dashboard req 213)
 
   # Only a test VM (backend flake: checks.x86_64-linux.server) runs without the install's key.
@@ -143,15 +142,17 @@ in
   { systemd.services = lib.genAttrs (map (c: "acme-order-renew-${c}") certs) (_: { enable = false; }); }
   { systemd.timers = lib.genAttrs (map (c: "acme-renew-${c}") certs) (_: { enable = false; }); }
   {
-  services.getty.helpLine = lib.mkForce ''
+  services.getty.helpLine = lib.mkForce (''
 
     =====================================================
     SelfPrivacy for ${domain}
 
     API:  https://api.${domain}/api/version
     Nextcloud:  https://cloud.${domain}
+  '' + lib.optionalString config.selfprivacy.tor.enable ''
     Over Tor too: the install's run ends with this
     server's .onion address (the second way in).
+  '' + ''
 
     No password works here: log in over SSH with the key
     of the install (on the computer that wrote the stick).
@@ -160,6 +161,6 @@ in
     Then this screen asks for a wifi and ITS password:
     the one on your router.
     =====================================================
-  '';
+  '');
   } ];
 }

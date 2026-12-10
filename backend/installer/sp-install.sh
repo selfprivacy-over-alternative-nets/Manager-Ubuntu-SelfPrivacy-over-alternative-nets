@@ -14,6 +14,9 @@
 #   /sp/never-erase       the serial numbers of the disks of the computer that WROTE the stick: never offered, never erased —
 #                         a stick left in that computer cannot wipe it
 #   /sp/secrets           the names of the credentials the stick carries (CF_TUNNEL_TOKEN, WIFI_SSID, WIFI_PSK)
+#   /sp/tor               `on` — the server is an onion service too (the API and Nextcloud each at an onion address of its own);
+#                         `off` — https only (the install line's --no-tor). No file: on, as every stick before req 214 did.
+#                         It becomes userdata.json's "tor" (the app's Server ▸ Settings switch changes it later)
 #   … and one block AFTER the image on the stick (not a file of it), with the credentials themselves: read here and written
 #   onto the server's disk for root only. Once the install is done that block is overwritten with a mark: the stick then
 #   holds no secret any more, and it NEVER ERASES A DISK AGAIN — a used stick that starts another computer does nothing
@@ -45,7 +48,7 @@ SP=${SP_STICK_DIR:-/iso/sp}                          # what the stick was given
 RUN=${SP_RUN_DIR:-/run/sp-install}                   # the state, for the screen and for dash
 CONFIG_SRC=${SP_CONFIG_SRC:-/iso/selfprivacy-config}   # the backend flake, as the image carries it
 ATTR=${SP_CONFIG_ATTR:-default}   # backend/server/flake.nix: upstream's template names its one system `default` (req 207)
-SERVER_MODULES="sp-server.nix sp-install-key.nix sp-cloudflared.nix sp-tailscale.nix sp-backup.nix sp-onion.nix sp-wifi-prompt.nix sp-wifi-prompt.sh"   # → /etc/nixos/altnet/
+SERVER_MODULES="sp-server.nix sp-install-key.nix sp-cloudflared.nix sp-tailscale.nix sp-backup.nix sp-wifi-prompt.nix sp-wifi-prompt.sh"   # → /etc/nixos/altnet/ (Tor: our selfprivacy-nixos-config fork's tor/tor.nix, req 214)
 STATE_VERSION=26.05
 MNT=${SP_MNT:-/mnt}
 MIN_BYTES=$((16 * 1000 * 1000 * 1000))               # a "16 GB" disk: the system, room to build it, room to grow
@@ -413,10 +416,12 @@ lay_out_config(){
 }
 
 # $MNT/etc/nixos/userdata.json: the settings upstream's configuration reads and the app changes later (req 207) — this server's
-# domain, its boot loader, Nextcloud on. (dns.provider: one upstream knows; without its API token in secrets.json no certificate is
-# ordered, nixos/sp-server.nix.) $1: the disk GRUB goes on (BIOS only). hostname stays `selfprivacy`: the Tailscale machine's name.
+# domain, its boot loader, Nextcloud on, Tor as the stick says (req 214: "tor" and Nextcloud's "onion" — settings of our
+# selfprivacy-nixos-config fork; upstream's configuration leaves out what it does not declare). (dns.provider: one upstream knows;
+# without its API token in secrets.json no certificate is ordered, nixos/sp-server.nix.) $1: the disk GRUB goes on (BIOS only).
+# hostname stays `selfprivacy`: the Tailscale machine's name.
 userdata_file(){
-  local f="$MNT/etc/nixos/userdata.json" boot loc
+  local f="$MNT/etc/nixos/userdata.json" boot loc tor
   if [ "$FW" = bios ]; then
     [[ "$1" =~ ^/dev/[A-Za-z0-9/_.:+-]+$ ]] || fail "the boot disk's name ($1) is not one this installer can write into userdata.json"
     boot=$(printf '{ "type": "grub-mbr", "device": "%s" }' "$1")
@@ -425,6 +430,7 @@ userdata_file(){
   fi
   loc=$(basename "$ROOT")
   [[ "$DOMAIN" =~ ^[a-z0-9.-]+$ && "$loc" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "the domain ($DOMAIN) or the partition ($loc) cannot go into userdata.json"
+  tor=$(tor_setting) || exit 1
   ( umask 077; cat > "$f" <<EOJSON
 {
   "domain": "$DOMAIN",
@@ -438,11 +444,23 @@ userdata_file(){
   "users": [],
   "useBinds": false,
   "autoUpgrade": { "enable": false, "allowReboot": false },
-  "modules": { "nextcloud": { "enable": true, "location": "$loc" } }
+  "tor": { "enable": $tor },
+  "modules": { "nextcloud": { "enable": true, "location": "$loc", "onion": $tor } }
 }
 EOJSON
   )
-  log "   userdata.json: $DOMAIN, ${boot//\"/}, Nextcloud on (its data on $loc)"
+  log "   userdata.json: $DOMAIN, ${boot//\"/}, Nextcloud on (its data on $loc), Tor $( [ "$tor" = true ] && echo on || echo off )"
+}
+
+# The stick's /sp/tor as JSON: true (`on`, or no file — every stick before req 214 made an onion service) or false (`off`).
+tor_setting(){
+  local v=on
+  [ ! -e "$SP/tor" ] || v=$(tr -d ' \t\r\n' < "$SP/tor")
+  case "$v" in
+    on) echo true ;;
+    off) echo false ;;
+    *) fail "the stick's /sp/tor says '$v': only on or off — write the stick again" ;;
+  esac
 }
 
 # $MNT/etc/nixos/hardware-configuration.nix: this computer's hardware as nixos-generate-config finds it — but NOT its guess at

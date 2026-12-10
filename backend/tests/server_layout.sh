@@ -2,8 +2,8 @@
 # The installed server's /etc/nixos (dev-dashboard req 207), laid out by the installer's own function (installer/sp-install.sh:
 # lay_out_config) for a made-up example.org — once as a UEFI computer, once as a BIOS one — and evaluated as the server builds
 # it: upstream SelfPrivacy's flake template, its pins (server/flake.lock), deployment.nix, our modules in altnet/, userdata.json.
-# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, the onion,
-# the wifi prompt.
+# Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, Tor as the
+# stick says (req 214: the UEFI example has no /sp/tor — on, as every older stick —, the BIOS one says `off`), the wifi prompt.
 # No disk, no root, no VM: `bash tests/server_layout.sh` from backend/ (a minute; it fetches the pinned inputs once).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,7 +22,7 @@ bad(){ printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
 for FW in uefi bios; do
   echo "== $FW"
   MNT="$work/mnt-$FW"; DOMAIN=example.org
-  if [ "$FW" = uefi ]; then ROOT=/dev/nvme0n1p2; else ROOT=/dev/sda1; fi
+  if [ "$FW" = uefi ]; then ROOT=/dev/nvme0n1p2; rm -f "$SP_STICK_DIR/tor"; TOR=on; else ROOT=/dev/sda1; echo off > "$SP_STICK_DIR/tor"; TOR=off; fi
   ( set -e; lay_out_config /dev/disk/by-id/ata-MADE_UP_DISK_0001 ) || { bad "lay_out_config"; continue; }
   # what hardware_file writes, without a disk to read the IDs from
   cat > "$MNT/etc/nixos/hardware-configuration.nix" <<EOF
@@ -52,8 +52,11 @@ EOF
       tailscale = c.systemd.services.selfprivacy-tailscaled.unitConfig.ConditionPathExists;
       cloudflared = c.systemd.services.selfprivacy-cloudflared.unitConfig.ConditionPathExists;
       ordered = c.systemd.services."acme-order-renew-example.org".enable;
-      onion = c.services.tor.settings.HiddenServicePort;
+      tor = c.services.tor.enable;
+      onions = builtins.mapAttrs (n: o: map (m: "${o.path} ${toString m.port} ${m.target.addr}:${toString m.target.port}") o.map)
+        c.services.tor.relay.onionServices;
       torsocks = c.services.tor.client.enable;
+      ncmeta = c.selfprivacy.modules.nextcloud.onion;
       wifiwatch = c.systemd.services.selfprivacy-online-watch.wantedBy;
       wifiafter = c.systemd.services.selfprivacy-online-watch.environment.SP_WIFI_AFTER;
       wifitty = c.systemd.services.selfprivacy-wifi-prompt.serviceConfig.TTYPath;
@@ -75,11 +78,29 @@ EOF
   [ "$(get tailscale)" = /etc/selfprivacy/tailscale ] && [ "$(get cloudflared)" = /etc/selfprivacy/cloudflared.env ] \
     && ok "the Tailscale and Cloudflare services wait for their files" || bad "route services: $(get tailscale) $(get cloudflared)"
   [ "$(get ordered)" = false ] && ok "no certificate order without a DNS token" || bad "certificate order: $(get ordered)"
-  [ "$(get onion)" = '["443 127.0.0.1:7443"]' ] && [ "$(get torsocks)" = false ] \
-    && ok "the second way in: an onion service to 127.0.0.1:7443, no Tor client (req 209)" || bad "Tor: $(get onion) client=$(get torsocks)"
+  ud=$(python3 -c 'import json,sys; u=json.load(open(sys.argv[1])); print(u["tor"]["enable"], u["modules"]["nextcloud"]["onion"])' "$MNT/etc/nixos/userdata.json")
+  if [ "$TOR" = on ]; then
+    [ "$ud" = "True True" ] && ok "userdata.json: Tor on, Nextcloud's onion on (no /sp/tor)" || bad "userdata.json with Tor on: $ud"
+    [ "$(get tor)" = true ] && [ "$(get torsocks)" = false ] \
+      && [ "$(get onions)" = '{"nextcloud": ["/var/lib/tor/onion/nextcloud 443 127.0.0.1:7444"], "selfprivacy-api": ["/var/lib/tor/onion/selfprivacy-api 443 127.0.0.1:7443"]}' ] \
+      && ok "the second way in: the API's onion → 127.0.0.1:7443, Nextcloud's own → :7444, no Tor client (req 209, 214)" \
+      || bad "Tor: $(get tor) $(get onions) client=$(get torsocks)"
+  else
+    [ "$ud" = "False False" ] && ok "userdata.json: Tor off, Nextcloud's onion off (/sp/tor: off)" || bad "userdata.json with Tor off: $ud"
+    [ "$(get tor)" = false ] && [ "$(get onions)" = '{}' ] && ok "Tor off: no Tor, no onion service (req 214)" \
+      || bad "Tor off, but: tor=$(get tor) $(get onions)"
+  fi
+  [ "$(get ncmeta)" = "$( [ "$TOR" = on ] && echo true || echo false )" ] && ok "Nextcloud's onion setting reaches its module" \
+    || bad "Nextcloud's onion setting: $(get ncmeta)"
   [ "$(get wifiwatch)" = '["multi-user.target"]' ] && [ "$(get wifiafter)" = 120 ] && [ "$(get wifitty)" = /dev/tty1 ] \
     && ok "a new house: without internet for 120 s the screen (tty1) asks for a wifi (req 213)" \
     || bad "wifi prompt: watch=$(get wifiwatch) after=$(get wifiafter) tty=$(get wifitty)"
 done
+echo "== a stick whose /sp/tor is neither on nor off"
+echo maybe > "$SP_STICK_DIR/tor"
+if ( tor_setting ) >/dev/null 2>&1; then bad "/sp/tor 'maybe' was taken"; else
+  grep -q "only on or off" "$SP_RUN_DIR/detail" && ok "/sp/tor 'maybe': the install stops and says why" \
+    || bad "/sp/tor 'maybe': stopped without saying why"
+fi
 echo
 if [ "$fails" = 0 ]; then echo "server_layout: all ok"; else echo "server_layout: $fails FAILED"; exit 1; fi

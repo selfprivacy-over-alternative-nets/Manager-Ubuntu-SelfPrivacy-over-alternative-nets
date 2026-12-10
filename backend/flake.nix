@@ -12,10 +12,12 @@
     };
 
     # Upstream SelfPrivacy's own server configuration (dev-dashboard req 207): the REAL server is built from it — its services
-    # (Nextcloud first), Kanidm, nginx, the API's NixOS module — with OUR API and nixpkgs, plus nixos/sp-server.nix. Read only: we
-    # never push there. backend/server/ is the installed /etc/nixos (its flake.lock pins the same revisions as this one).
+    # (Nextcloud first), Kanidm, nginx, the API's NixOS module — with OUR API and nixpkgs, plus nixos/sp-server.nix. From our
+    # fork of it since req 214: upstream's plus Tor (tor/tor.nix, `selfprivacy.tor.enable`; Nextcloud's `onion` setting), see
+    # its FORK.md. We never push to upstream. backend/server/ is the installed /etc/nixos (its flake.lock pins the same
+    # revisions as this one).
     selfprivacy-nixos-config = {
-      url = "git+https://git.selfprivacy.org/SelfPrivacy/selfprivacy-nixos-config.git?ref=flakes";
+      url = "git+https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git?ref=flakes";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.selfprivacy-api.follows = "selfprivacy-api";
     };
@@ -93,8 +95,47 @@
         users = [ ];
         useBinds = false;
         autoUpgrade = { enable = false; allowReboot = false; };
-        modules = { nextcloud = { enable = true; location = "sda"; }; };
+        tor = { enable = true; };   # on unless the install line says --no-tor (dev-dashboard req 214)
+        modules = { nextcloud = { enable = true; location = "sda"; onion = true; }; };
       };
+
+      # The REAL server in a VM: upstream's configuration + nixos/sp-server.nix, with the given userdata.json.
+      serverCheck = { name, userdata, extraModule ? { }, script }:
+        let
+          parts = spServerParts {
+            inherit userdata;
+            hardware = { };
+            testVm = true;
+          };
+        in
+        pkgs.testers.runNixOSTest {
+          inherit name;
+          node.specialArgs = parts.specialArgs;
+          node.pkgsReadOnly = false;
+          nodes.machine = { config, ... }: {
+            imports = parts.modules ++ [ extraModule ];
+            virtualisation.memorySize = 4096;
+            virtualisation.diskSize = 8192;
+            virtualisation.cores = 2;
+            networking.hosts."127.0.0.1" = [ "api.example.org" "cloud.example.org" ];
+            environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.openssl ];
+            # what the installer writes on a real server (as upstream's own test does it: lib/nixos-test.nix)
+            systemd.tmpfiles.settings.test-userdata."/etc/nixos/userdata.json".C = {
+              mode = "0600"; user = "root"; group = "root";
+              argument = toString (pkgs.writeText "userdata.json" (builtins.toJSON userdata));
+            };
+            # … and the server's flake.nix, where the API reads which services are installed (its sp-module-<name> inputs)
+            systemd.tmpfiles.settings.test-userdata."/etc/nixos/flake.nix".C = {
+              mode = "0644"; user = "root"; group = "root";
+              argument = toString ./server/flake.nix;
+            };
+            # A VM has no internet: Nextcloud's setup takes its login app (user_oidc) from nixpkgs instead of the app store
+            # (a real server downloads it, as upstream's module does).
+            services.nextcloud.extraApps = { inherit (config.services.nextcloud.package.packages.apps) user_oidc; };
+            services.nextcloud.appstoreEnable = true;
+          };
+          testScript = builtins.readFile ./tests/server_lib.py + builtins.readFile script;
+        };
 
       # SelfPrivacy module for Tor-only testing with integrated services
       selfprivacyTorModule = { config, pkgs, lib, ... }:
@@ -898,42 +939,28 @@ EOFLAKE
 
       # The server in a VM: it starts, nginx answers for api. and cloud., Nextcloud is installed, Kanidm runs, the API lists
       # Nextcloud as enabled and running, and no unit failed. `nix build .#checks.x86_64-linux.server` (KVM, about 10 minutes).
-      checks.x86_64-linux.server =
-        let
-          parts = spServerParts {
-            userdata = spExampleUserdata;
-            hardware = { };
-            testVm = true;
-          };
-        in
-        pkgs.testers.runNixOSTest {
-          name = "selfprivacy-server-nextcloud";
-          node.specialArgs = parts.specialArgs;
-          node.pkgsReadOnly = false;
-          nodes.machine = { config, ... }: {
-            imports = parts.modules;
-            virtualisation.memorySize = 4096;
-            virtualisation.diskSize = 8192;
-            virtualisation.cores = 2;
-            networking.hosts."127.0.0.1" = [ "api.example.org" "cloud.example.org" ];
-            environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.openssl ];
-            # what the installer writes on a real server (as upstream's own test does it: lib/nixos-test.nix)
-            systemd.tmpfiles.settings.test-userdata."/etc/nixos/userdata.json".C = {
-              mode = "0600"; user = "root"; group = "root";
-              argument = toString (pkgs.writeText "userdata.json" (builtins.toJSON spExampleUserdata));
-            };
-            # … and the server's flake.nix, where the API reads which services are installed (its sp-module-<name> inputs)
-            systemd.tmpfiles.settings.test-userdata."/etc/nixos/flake.nix".C = {
-              mode = "0644"; user = "root"; group = "root";
-              argument = toString ./server/flake.nix;
-            };
-            # A VM has no internet: Nextcloud's setup takes its login app (user_oidc) from nixpkgs instead of the app store
-            # (a real server downloads it, as upstream's module does).
-            services.nextcloud.extraApps = { inherit (config.services.nextcloud.package.packages.apps) user_oidc; };
-            services.nextcloud.appstoreEnable = true;
-          };
-          testScript = builtins.readFile ./tests/server.py;
+      checks.x86_64-linux.server = serverCheck {
+        name = "selfprivacy-server-nextcloud";
+        userdata = spExampleUserdata;
+        script = ./tests/server.py;
+      };
+
+      # Tor off (the install line's --no-tor, dev-dashboard req 214), then switched on and off again while the server runs —
+      # what the rebuild after the app's switch does (a specialisation stands in for that rebuild: a test VM has no internet).
+      checks.x86_64-linux.server-no-tor = serverCheck {
+        name = "selfprivacy-server-no-tor";
+        userdata = spExampleUserdata // {
+          tor = { enable = false; };
+          modules = { nextcloud = spExampleUserdata.modules.nextcloud // { onion = false; }; };
         };
+        extraModule = { lib, ... }: {
+          specialisation.tor.configuration = {
+            selfprivacy.tor.enable = lib.mkForce true;
+            selfprivacy.modules.nextcloud.onion = lib.mkForce true;
+          };
+        };
+        script = ./tests/server-no-tor.py;
+      };
 
       # Build ISO installer
       packages.${system}.default = (nixpkgs.lib.nixosSystem {
@@ -965,7 +992,7 @@ EOFLAKE
             isoImage.storeContents = [ selfprivacy-api.packages.${system}.default pkgs.python312Packages.huey ]
               # … and the sources the installed server's flake (server/flake.lock) names: the same revisions as this flake's
               # inputs (checks.server-pins), so the same store paths. nixos-install finds them here and fetches none of them —
-              # nothing goes to git.selfprivacy.org (upstream's Nextcloud module) during the install.
+              # nothing goes to GitHub (our fork of upstream's configuration, its Nextcloud module) during the install.
               ++ [ nixpkgs.outPath selfprivacy-api.outPath selfprivacy-nixos-config.outPath ];
 
             # The live installer never imports a ZFS pool as its root (its root is the image itself), so the coming default
