@@ -539,7 +539,9 @@
           serviceConfig.RemainAfterExit = true;
           script = ''
             mkdir -p /etc/nixos
-            if [ ! -f /etc/nixos/flake.nix ]; then
+            # -s, not -f: a hard power-off soon after the first boot left an EMPTY flake.nix, which -f skipped
+            # for good (the API's FlakeServiceManager then failed every services query with a ShellException).
+            if [ ! -s /etc/nixos/flake.nix ]; then
               cat > /etc/nixos/flake.nix << 'EOFLAKE'
 {
   description = "SelfPrivacy NixOS configuration";
@@ -569,6 +571,7 @@
 }
 EOFLAKE
               chmod 644 /etc/nixos/flake.nix
+              sync /etc/nixos/flake.nix
             fi
 
             # Create suggested modules file for the API's enable() method
