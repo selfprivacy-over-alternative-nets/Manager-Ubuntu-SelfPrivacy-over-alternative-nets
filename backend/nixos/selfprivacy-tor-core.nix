@@ -30,17 +30,10 @@ in
   # ── Tor hidden service ───────────────────────────────────────────────────
   services.tor = {
     enable = true;
-    # The live Tor network's consensus REQUIRES the Desc=3 / Microdesc=3 protocols (Tor >= 0.4.9): the pinned
-    # nixpkgs (25.11.20260207) ships 0.4.8.22, which exits at start ("not supported by this version of Tor.
-    # You should upgrade") so the .onion never comes up. Build the current nixos-25.11 branch's Tor on our pin —
-    # the same derivation apart from version/source (same patch, flags and test suite).
-    package = pkgs.tor.overrideAttrs (old: rec {
-      version = "0.4.9.11";
-      src = pkgs.fetchurl {
-        url = "https://dist.torproject.org/tor-${version}.tar.gz";
-        hash = "sha256-LmwXIBGMgSrPAHn9R8+Rtr+rpddmwyHE09KijWoRqO0=";
-      };
-    });
+    # The live Tor network's consensus requires the Desc=3 / Microdesc=3 protocols (Tor >= 0.4.9). nixpkgs 25.11
+    # shipped 0.4.8 and this module built 0.4.9.11 itself; nixos-26.05 ships 0.4.9.x (0.4.9.17 at our pin), so the
+    # package is nixpkgs' own again (from the binary cache, and updated with nixpkgs).
+    package = pkgs.tor;
     settings = {
       HiddenServiceDir = "/var/lib/tor/hidden_service";
       HiddenServicePort = [ "443 127.0.0.1:443" ];
