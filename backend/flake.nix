@@ -599,6 +599,7 @@ EOFLAKE
               dns = { provider = "NONE"; };
               server = { provider = "NONE"; };
               domain = "test.onion";
+              hostname = "selfprivacy";   # as the installer writes it (installer/sp-install.sh); the API's domainInfo reads it
               autoUpgrade = { enable = false; };
               timezone = "UTC";
               modules = {
@@ -639,6 +640,7 @@ EOFLAKE
               with open("/etc/nixos/userdata.json", "r") as f:
                   data = json.load(f)
               data["domain"] = onion
+              data.setdefault("hostname", "selfprivacy")   # a VM installed before the init above wrote it
               with open("/etc/nixos/userdata.json", "w") as f:
                   json.dump(data, f, indent=4)
               print(f"Set domain to {onion}")
