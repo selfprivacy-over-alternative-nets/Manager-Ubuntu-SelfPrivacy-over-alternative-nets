@@ -797,7 +797,8 @@ EOFLAKE
       };
 
       # A REAL computer, installed from the stick, for YOUR domain (dev-dashboard req 193): the HTTPS core + nixos/sp-box.nix
-      # (+ nixos/sp-tailscale.nix: the Tailscale route's service, which starts with the server once that route is taken — req 203).
+      # (+ nixos/sp-tailscale.nix: the Tailscale route's service, which starts with the server once that route is taken — req 203;
+      # + nixos/sp-backup.nix: restic and rclone for the API's backups to Backblaze B2 — req 205).
       # The install copies this flake to the target's /etc/nixos and writes next to flake.nix (never in git): `domain`,
       # `authorized_keys`, `hardware-configuration.nix` and, on a BIOS computer, `boot-device` — see nixos/sp-box.nix.
       # There is no built-in domain: without the `domain` file this configuration refuses to build.
@@ -821,6 +822,7 @@ EOFLAKE
           ./nixos/sp-install-key.nix
           ./nixos/sp-box.nix
           ./nixos/sp-tailscale.nix
+          ./nixos/sp-backup.nix
         ];
       };
 
@@ -830,6 +832,7 @@ EOFLAKE
         modules = [
           selfprivacyTorModule
           ./nixos/sp-install-key.nix
+          ./nixos/sp-backup.nix        # the API's backups (restic + rclone), as on a real server
           ({ modulesPath, ... }: {
             imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
             # an `authorized_keys` file next to flake.nix (copied from the stick at install time) = SSH by that key only
