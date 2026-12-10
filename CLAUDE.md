@@ -8,7 +8,8 @@ explains the setups.
 - `flutter-app/selfprivacy.org.app/` — the app, a submodule with its own repo. Linux desktop build and the L3 tests:
   `nix develop .#linux` in that folder (one nixpkgs for the Flutter engine, GTK and the toolchain).
   Android: `nix develop .#android` there, then `flutter build apk --flavor production` (Gradle 9.1 — JDK 25 needs it —,
-  JDK 21 and a read-only SDK with every piece the build asks for; a missing one fails the build: add it in flake.nix).
+  JDK 21 and a read-only SDK with every piece the build asks for; a missing one fails the build: add it in
+  flake-parts/fork.nix, where the fork keeps its Flutter 3.44 and both shells apart from upstream's flake).
 - `scripts/` — helpers; `get_virtualbox.sh` installs VirtualBox 7.1 on Ubuntu 24.04 (noble).
 
 The work's context — handovers, decisions, Claude's memory — is in the private repo `selfprivacy-context`, cloned next to
