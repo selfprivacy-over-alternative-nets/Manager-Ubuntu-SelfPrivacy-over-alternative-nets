@@ -30,11 +30,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796897214,
-        "narHash": "sha256-jmE9didxTlhW+I9NIXk0hGpRpnRpOrei0AjaOunYp2U=",
+        "lastModified": 1796910214,
+        "narHash": "sha256-Y8mU4IrSmo4uZmsNS6mza2hWwp7fVBIU8K+YKb5Tyw0=",
         "ref": "tor-support",
-        "rev": "0930f0d6a069b2f7f06e57e154fb81209ec4f6eb",
-        "revCount": 2121,
+        "rev": "c9c3f4ea99cc5d3edf258a1d26968987a36b15f6",
+        "revCount": 2122,
         "type": "git",
         "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-api.git"
       },
