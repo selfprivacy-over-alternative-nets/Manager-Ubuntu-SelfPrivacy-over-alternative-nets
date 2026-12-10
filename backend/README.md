@@ -160,7 +160,7 @@ the exported module into your own system configuration:
 
 ```nix
 # flake input:
-#   manager.url = "github:selfprivacy-over-tor/Manager-Ubuntu-SelfPrivacy-Over-Tor?dir=backend";
+#   manager.url = "github:selfprivacy-over-alternative-nets/Manager-Ubuntu-SelfPrivacy-over-alternative-nets?dir=backend";
 {
   imports = [ manager.nixosModules.default ];   # Tor HS + selfprivacy-api + worker + redis + nginx
   # Required module arg — the SelfPrivacy API package derivation:
@@ -190,7 +190,7 @@ For a native host, run the log/status/`curl` commands below **directly on the ho
 
 The installer image (`packages.x86_64-linux.default`) can install SelfPrivacy on the computer it starts, for **your domain**,
 without anything being typed on that computer. The image itself is the same for everybody; what makes it *your* stick is written
-onto it afterwards by [dev-dashboard](https://github.com/selfprivacy-over-tor/dev-dashboard)'s one install line
+onto it afterwards by [dev-dashboard](https://github.com/selfprivacy-over-alternative-nets/dev-dashboard)'s one install line
 (`./dash run install --to-usb <USB_STICK_PATH> --domain <YOUR_DOMAIN>`, its `tools/e2e_install_usb.sh`):
 
 | on the stick | what it is for |

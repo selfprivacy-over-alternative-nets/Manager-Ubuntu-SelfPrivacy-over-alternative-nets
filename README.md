@@ -41,7 +41,7 @@ the full flag list (also summarized under [All commands](#all-commands)).
 Clone the repo first (both backends need it):
 
 ```bash
-git clone --recursive https://github.com/selfprivacy-over-tor/Manager-Ubuntu-SelfPrivacy-Over-Tor.git
+git clone --recursive https://github.com/selfprivacy-over-alternative-nets/Manager-Ubuntu-SelfPrivacy-over-alternative-nets.git Manager-Ubuntu-SelfPrivacy-Over-Tor
 cd Manager-Ubuntu-SelfPrivacy-Over-Tor
 ```
 
@@ -82,7 +82,7 @@ is no wrapper script for this — you import the exported NixOS module into your
 
 ```nix
 # In your flake.nix inputs:
-#   manager.url = "github:selfprivacy-over-tor/Manager-Ubuntu-SelfPrivacy-Over-Tor?dir=backend";
+#   manager.url = "github:selfprivacy-over-alternative-nets/Manager-Ubuntu-SelfPrivacy-over-alternative-nets?dir=backend";
 # In your nixosSystem modules:
 {
   imports = [ manager.nixosModules.default ];   # Tor HS + selfprivacy-api + nginx path routing
