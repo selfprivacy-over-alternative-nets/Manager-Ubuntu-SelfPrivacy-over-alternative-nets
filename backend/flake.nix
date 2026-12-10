@@ -877,6 +877,10 @@ EOFLAKE
             # takes what the live system's store already holds. huey: the worker's environment adds it (selfprivacy-https-core.nix).
             isoImage.storeContents = [ selfprivacy-api.packages.${system}.default pkgs.python312Packages.huey ];
 
+            # The live installer never imports a ZFS pool as its root (its root is the image itself), so the coming default
+            # (false from 26.11 on) changes nothing here — and nixpkgs stops warning about it every time the image is evaluated.
+            boot.zfs.forceImportRoot = false;
+
             # Enable SSH with empty password for automated install
             services.openssh = {
               enable = true;
