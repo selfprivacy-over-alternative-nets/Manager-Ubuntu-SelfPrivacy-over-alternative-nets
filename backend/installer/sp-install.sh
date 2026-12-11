@@ -39,9 +39,14 @@
 # card; a read-only or small one. The disks are looked at until two looks agree, again after the countdown, and once more
 # right before the erase: the chosen disk must still be there under its name, with its size and serial number.
 #
-# States (/run/sp-install/state): starting → countdown | choose → installing → installed (it restarts) | failed. And
-# pull-stick: the stick started again on the computer it has installed (its firmware prefers the stick) — it restarts
-# by itself, from its own disk, as soon as the stick is pulled out.
+# States (/run/sp-install/state): starting → countdown | choose → installing (→ wifi → installing: no internet after 3 minutes,
+# a wifi menu on this computer's screen) → remove-stick (the stick is to come out: it restarts as soon as it is out, or after 10
+# minutes) → installed (it restarts) | failed. And pull-stick: the stick started again on the computer it has installed (its
+# firmware prefers the stick) — it restarts by itself, from its own disk, as soon as the stick is pulled out.
+#
+# The log (/run/sp-install/log, what `follow` gives; dev-dashboard req 216): a line "~ …" is a detail — dash keeps it in its run
+# log, the screens show it dim or not at all (nixos-install's own lines are such details) —, "## …" a heading, "== <state>: …" a
+# state, "-- n/6 …" a step, "[sp-progress] <percent> <done> <total> <what>" a count that is redrawn in place (the wait for the wifi).
 set -euo pipefail
 
 SP=${SP_STICK_DIR:-/iso/sp}                          # what the stick was given
@@ -60,13 +65,19 @@ COUNTDOWN=${SP_COUNTDOWN:-30}                        # seconds the disk to erase
 SYS=${SP_SYS:-/sys}
 LIST_PAUSE=${SP_LIST_PAUSE:-3}                       # seconds between two looks at the disks
 
-state(){ cat "$RUN/state" 2>/dev/null || echo starting; }
+state(){ local s=""; [ ! -f "$RUN/state" ] || read -r s < "$RUN/state" || true; printf '%s\n' "${s:-starting}"; }   # (bash alone: see nap)
 log(){ printf '%s\n' "$*" >> "$RUN/log"; printf '%s\n' "$*"; }
-set_state(){   # <state> <what it means, for a person>
+note(){ log "~ $*"; }   # a detail: kept in the log, not on dash's screen
+set_state(){   # <state> <what it means, for a person> [quiet: its line in the log is a detail]
   printf '%s\n' "$2" > "$RUN/detail.tmp"; mv "$RUN/detail.tmp" "$RUN/detail"
   printf '%s\n' "$1" > "$RUN/state.tmp"; mv "$RUN/state.tmp" "$RUN/state"
-  log "== $1: $2"
+  if [ "${3:-}" = quiet ]; then note "== $1: $2"; else log "== $1: $2"; fi
 }
+# Once the stick is out, no program can be started any more (they are all on it): what runs then — the wait for the stick to come
+# out, the restart, follow and the screen at that moment — uses only what bash does by itself. nap is its sleep: a read that waits
+# on a pipe nobody writes to (nap_open makes it while the stick is still in; without it nap falls back to sleep).
+nap_open(){ local f; f="$RUN/nap.$$.$RANDOM"; mkfifo -m 600 "$f" 2>/dev/null && exec 7<>"$f"; rm -f "$f"; }
+nap(){ read -r -t "$1" -u 7 _ 2>/dev/null || { [ "$?" -gt 128 ] || sleep "$1"; }; }
 fail(){ set_state failed "$*"; exit 1; }
 human(){ awk -v n="$1" 'BEGIN{ split("B KB MB GB TB", u, " "); i = 1; while (n >= 1024 && i < 5) { n /= 1024; i++ }; if (i == 1) printf "%d %s", n, u[i]; else printf "%.1f %s", n, u[i] }'; }
 firmware(){ if [ -d /sys/firmware/efi/efivars ]; then echo uefi; else echo bios; fi; }
@@ -183,17 +194,28 @@ cmd_status(){
   printf 'choice=%s\n' "$(cat "$RUN/choice" 2>/dev/null || true)"
 }
 
-cmd_follow(){   # [first line]: the log from there on, until the install has ended; then one line that says how
-  local n=${1:-1} total s
+cmd_follow(){   # [first line] [console]: the log from there on, until the install has ended; then one line that says how.
+  # console (the screen's own follow): it returns at wifi and at remove-stick too — the screen shows those itself — and leaves the
+  # next line's number in $RUN/console-line. Bash alone from the start (nap): it goes on after the stick is out.
+  local n=${1:-1} mode=${2:-} i=1 l part="" s stick=""
+  nap_open
+  while [ ! -f "$RUN/log" ]; do nap 1; done
+  exec 8< "$RUN/log"
+  drain(){   # every whole line the log has now; those before line n are skipped (i: the number of the next line)
+    while :; do
+      if IFS= read -r l <&8; then l=$part$l; part=""; [ "$i" -lt "$n" ] || printf '%s\n' "$l"; i=$((i + 1)); else part+=$l; return 0; fi
+    done
+  }
   while :; do
     s=$(state)   # read BEFORE the log: what is printed below is then at least everything up to that state
-    if [ -f "$RUN/log" ]; then
-      total=$(wc -l < "$RUN/log")
-      if [ "$total" -ge "$n" ]; then sed -n "${n},${total}p" "$RUN/log"; n=$((total + 1)); fi
-    fi
+    drain
     case "$s" in
-      starting|countdown|choose|installing) sleep 2 ;;
-      *) printf '[sp-install] state=%s line=%s%s\n' "$s" "$n" "$( [ ! -s "$RUN/stick" ] || printf ' stick=%s' "$(cat "$RUN/stick")" )"
+      starting|countdown|choose|installing) nap 2 ;;
+      wifi|remove-stick)
+        if [ "$mode" = console ]; then nap 1; drain; printf '%s\n' "$(( i > n ? i : n ))" > "$RUN/console-line"; return 0; fi
+        nap 1 ;;
+      *) [ ! -s "$RUN/stick" ] || read -r stick < "$RUN/stick" || true
+         printf '[sp-install] state=%s line=%s%s\n' "$s" "$(( i > n ? i : n ))" "${stick:+ stick=$stick}"
          [ "$s" != failed ] || return 1; return 0 ;;
     esac
   done
@@ -240,7 +262,7 @@ secrets_load(){   # the stick's block → SECRET_<name>: it must be THIS stick's
   for k in $want; do
     n="SECRET_$k"; [ -n "${!n:-}" ] || fail "the stick does not hold $k — write the stick again"
   done
-  [ -z "${want// /}" ] || log "the stick carries: ${want% } (kept in memory; written to the server's disk at the end, then wiped off the stick)"
+  [ -z "${want// /}" ] || note "the stick carries: ${want% } (kept in memory; written to the server's disk at the end, then wiped off the stick)"
 }
 
 wifi_file(){   # <file>: the NetworkManager connection of the stick's wifi (its password inside: root only)
@@ -252,15 +274,42 @@ wifi_file(){   # <file>: the NetworkManager connection of the stick's wifi (its 
       "$ssid" "$psk" > "$1" )
 }
 
-secrets_apply(){   # onto the server's disk, for root only
+NM_CONNS=${SP_NM_CONNS:-/etc/NetworkManager/system-connections}   # the live installer's own wifis (the stick's, one picked on its screen)
+
+starts_with_server(){   # <unit>: the installed system starts it at every start (its multi-user target wants it) — looked at in that system
+  chroot "$MNT" /nix/var/nix/profiles/system/sw/bin/test -e "/nix/var/nix/profiles/system/etc/systemd/system/multi-user.target.wants/$1" 2>/dev/null
+}
+
+picked_wifis(){   # the wifis picked on this computer's screen while it waited for the internet: "<file>|<name>" each
+  local f
+  for f in "$NM_CONNS"/*.nmconnection; do
+    [ -f "$f" ] && [ "${f##*/}" != selfprivacy-wifi.nmconnection ] && grep -qx 'type=wifi' "$f" 2>/dev/null || continue
+    printf '%s|%s\n' "$f" "$(sed -n 's/^ssid=//p' "$f" | head -1)"
+  done
+}
+
+secrets_apply(){   # onto the server's disk, for root only — and each said only once it is looked at
+  local f name picked
   install -d -m 700 "$MNT/etc/selfprivacy"
   if [ -n "${SECRET_CF_TUNNEL_TOKEN:-}" ]; then
     ( umask 077; printf 'TUNNEL_TOKEN=%s\n' "$SECRET_CF_TUNNEL_TOKEN" > "$MNT/etc/selfprivacy/cloudflared.env" )
-    log "   the Cloudflare tunnel's token is on the server's disk (only root reads it): the tunnel starts with the server"
+    log "   ✓ the Cloudflare tunnel's token is on the server's disk (only root reads it)"
+    if starts_with_server selfprivacy-cloudflared.service; then log "   ✓ the Cloudflare tunnel starts with the server"
+    else log "   (that the Cloudflare tunnel starts with the server could not be looked at in the installed system)"; fi
   fi
-  if [ -n "${SECRET_WIFI_SSID:-}" ]; then
+  picked=$(picked_wifis)
+  if [ -n "${SECRET_WIFI_SSID:-}" ] && ! cut -d'|' -f2- <<< "$picked" | grep -qxF -- "$SECRET_WIFI_SSID"; then
     wifi_file "$MNT/etc/NetworkManager/system-connections/selfprivacy-wifi.nmconnection"
-    log "   the wifi '$SECRET_WIFI_SSID' is on the server's disk (only root reads its password): the server joins it when it starts"
+    log "   ✓ the wifi '$SECRET_WIFI_SSID' is on the server's disk (only root reads its password)"
+  fi
+  while IFS='|' read -r f name; do   # (the same wifi picked again on the screen: its password there is the one that worked)
+    [ -n "$f" ] || continue
+    install -D -m 600 "$f" "$MNT/etc/NetworkManager/system-connections/${f##*/}"
+    log "   ✓ the wifi '$name', picked on this computer's screen, is on the server's disk (only root reads its password)"
+  done <<< "$picked"
+  if [ -n "${SECRET_WIFI_SSID:-}$picked" ]; then
+    if starts_with_server NetworkManager.service; then log "   ✓ the server joins it when it starts"
+    else log "   (that the server joins it when it starts could not be looked at in the installed system)"; fi
   fi
 }
 
@@ -270,24 +319,13 @@ stick_done(){   # the stick has done its install: its credentials are wiped off 
   if printf '%s\nFOR=%s\n' "$DONE_MAGIC" "$fp" | dd of="$BLOCK_DEV" bs=1M seek="$BLOCK_OFF" count=1 iflag=fullblock conv=notrunc,sync,fsync status=none 2>/dev/null \
      && { blockdev --flushbufs "$BLOCK_DEV" 2>/dev/null || true; [ "$(block_find)" = "$BLOCK_DEV $BLOCK_OFF done" ]; }; then
     echo used > "$RUN/stick"
-    log "   the stick is marked as used: it holds no credential any more and never erases a disk again (to install again, write it again)"
+    log "   ✓ the stick is marked as used"
+    log "   ✓ the stick's credentials are erased"
+    log "   ✓ the stick never erases a disk again (to install again, write it again)"
   else
     echo kept > "$RUN/stick"
     log "   WARNING: the stick could not be written ($BLOCK_DEV): it still holds its credentials and would install again — erase it yourself before it lies around"
   fi
-}
-
-wifi_join(){   # no cable? the installer joins the stick's wifi itself (a wifi-only server needs no cable at all)
-  local f=/etc/NetworkManager/system-connections/selfprivacy-wifi.nmconnection w any=""
-  [ -n "${SECRET_WIFI_SSID:-}" ] || return 1
-  log "no internet over a cable — joining the wifi '$SECRET_WIFI_SSID' with the stick's password"
-  for w in /sys/class/net/*/wireless; do [ ! -e "$w" ] || any=1; done
-  [ -n "$any" ] || { log "   this computer shows no wifi device (or the installer has no driver for it)"; return 1; }
-  wifi_file "$f"
-  nmcli connection load "$f" >/dev/null 2>&1 || nmcli connection reload >/dev/null 2>&1 || true
-  nmcli --wait 45 connection up selfprivacy-wifi >/dev/null 2>&1 \
-    || { log "   the wifi did not take it yet (a wrong password, or out of range?) — still trying"; return 1; }
-  log "   joined '$SECRET_WIFI_SSID'"
 }
 
 installed_here(){   # has THIS stick (its key, its domain) already installed this computer?
@@ -317,15 +355,66 @@ wait_stick_out(){   # the stick started again on the computer it has installed: 
   while :; do sleep 3600; done
 }
 
+online(){ curl -sfI --max-time 8 https://cache.nixos.org/nix-cache-info >/dev/null 2>&1; }   # the install downloads from there
+
+has_wifi(){ local w; for w in "$SYS"/class/net/*/wireless; do [ ! -e "$w" ] || return 0; done; return 1; }   # a wifi device with a driver
+
+online_how(){   # how this computer is online now, in words
+  local t n
+  command -v nmcli >/dev/null 2>&1 || { echo "online"; return 0; }
+  while IFS=: read -r t n; do [ "$t" != 802-3-ethernet ] || { echo "online by cable"; return 0; }; done < <(nmcli -t -f TYPE,NAME connection show --active 2>/dev/null)
+  while IFS=: read -r t n; do
+    [ "$t" = 802-11-wireless ] || continue
+    [ "$n" != selfprivacy-wifi ] || n=${SECRET_WIFI_SSID:-$n}
+    printf "joined '%s'\n" "${n//\\:/:}"; return 0
+  done < <(nmcli -t -f TYPE,NAME connection show --active 2>/dev/null)
+  echo "online"
+}
+
+WIFI_PID=""
+wifi_try(){   # the stick's wifi, tried again and again in the background until it is joined (NetworkManager stops after a few tries)
+  local f="$NM_CONNS/selfprivacy-wifi.nmconnection"
+  wifi_file "$f"
+  nmcli connection load "$f" >/dev/null 2>&1 || nmcli connection reload >/dev/null 2>&1 || true
+  ( while [ -e "/proc/$$" ]; do nmcli --wait 30 connection up selfprivacy-wifi >/dev/null 2>&1 && exit 0; sleep 10; done ) &
+  WIFI_PID=$!
+}
+wifi_stop(){ [ -z "$WIFI_PID" ] || kill "$WIFI_PID" 2>/dev/null || true; WIFI_PID=""; }
+
+# The install downloads the system: first the internet. A cable answers at once; else the stick's wifi is joined (tried for
+# SP_WIFI_WAIT seconds, counted down); after that, on a computer with wifi, its screen shows a menu of the wifis in range (the
+# installed server's own, nixos/sp-wifi-prompt.sh) — a wifi picked there goes onto the server's disk too (secrets_apply).
 wait_online(){
-  local i tried=""
-  for i in $(seq 1 120); do
-    curl -sfI --max-time 8 https://cache.nixos.org/nix-cache-info >/dev/null 2>&1 && return 0
-    [ "$i" != 1 ] || log "waiting for the internet — through this computer's network cable into your router$( [ -z "${SECRET_WIFI_SSID:-}" ] || echo ", or the stick's wifi" )"
-    if [ "$i" = 4 ] && [ -z "$tried" ]; then tried=1; wifi_join || true; fi
+  local t0=$SECONDS el wait=${SP_WIFI_WAIT:-180} limit=600 asked="" tried="" what
+  log "## Getting internet access"
+  if online; then log "   ✓ $(online_how)"; return 0; fi
+  if [ -n "${SECRET_WIFI_SSID:-}" ] && has_wifi; then log "   waiting for the internet — a network cable, or the wifi '$SECRET_WIFI_SSID'"
+  else log "   waiting for the internet — through this computer's network cable into your router"; fi
+  [ -z "${SECRET_WIFI_SSID:-}" ] || has_wifi || log "   (this computer shows no wifi device, or the installer has no driver for it: the wifi '$SECRET_WIFI_SSID' cannot be joined)"
+  ! has_wifi || limit=3600
+  while :; do
+    el=$((SECONDS - t0))
+    if online; then
+      wifi_stop; log "   ✓ $(online_how)"
+      [ -z "$asked" ] || set_state installing "erasing $DISK and installing SelfPrivacy for $DOMAIN on it" quiet
+      return 0
+    fi
+    if [ -z "$tried$asked" ] && [ "$el" -ge $(( wait < 30 ? wait / 2 : 15 )) ] && [ -n "${SECRET_WIFI_SSID:-}" ] && has_wifi; then   # (a cable first)
+      tried=1; log "   no internet over a cable — joining the wifi '$SECRET_WIFI_SSID' (then a wifi menu on this computer's screen)"; wifi_try
+    fi
+    if [ -z "$asked" ]; then
+      if [ "$el" -ge "$wait" ] && has_wifi; then
+        asked=1; wifi_stop
+        set_state wifi "no internet: pick a wifi on this computer's screen, or plug in a network cable"
+      else
+        if [ -n "$tried" ]; then what="joining the wifi '$SECRET_WIFI_SSID'"; else what="waiting for a network cable"; fi
+        if has_wifi; then log "[sp-progress] $(( el * 100 / wait )) $el $wait $what — $(( wait - el )) s, then a wifi menu"
+        else log "[sp-progress] $(( el * 100 / limit )) $el $limit $what — $(( limit - el )) s"; fi
+      fi
+    fi
+    [ "$el" -lt "$limit" ] || { wifi_stop; fail "no internet after $((limit / 60)) minutes — the install downloads the system: plug this computer's network cable into your router$( ! has_wifi || echo ", or pick a wifi on its screen")"; }
     sleep 5
   done
-  fail "no internet after 10 minutes — the install downloads the system: plug this computer's network cable into your router"
 }
 
 same_disk(){   # right before the erase the chosen disk is looked at once more: still offered, and still THAT disk under its name
@@ -507,7 +596,7 @@ check_start(){
     case "$mp" in /) continue ;; /boot) [ -z "$ESP" ] || continue ;; esac
     fail "the system just installed would wait for $dev ($mp) when it starts, which this installer did not make: it would not start — stopped before the restart (a fault of this installer, not of your computer; the stick can be used again)"
   done <<< "$tab"
-  log "   checked: what the installed system waits for at its start (/${ESP:+ and /boot}) is on this disk, under those IDs"
+  log "   ✓ checked: what the server waits for at its start (/${ESP:+ and /boot}) is on this disk, under those IDs"
 }
 
 do_install(){
@@ -520,6 +609,7 @@ do_install(){
   fi
   wait_online
   same_disk
+  log "## Installing SelfPrivacy for $DOMAIN on $DISK"
 
   log "-- 1/6  erasing $DISK ($(human "$size")) — $FW layout"
   swapoff -a 2>/dev/null || true
@@ -567,7 +657,7 @@ do_install(){
 
   mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
   if [ "$mem_kb" -lt $((6 * 1024 * 1024)) ]; then   # the build needs more memory than a small computer has: borrow disk
-    log "-- ($(human $((mem_kb * 1024))) of memory: 4 GB of the new disk as swap while it installs)"
+    note "-- ($(human $((mem_kb * 1024))) of memory: 4 GB of the new disk as swap while it installs)"
     must "making 4 GB of swap on the new disk" dd if=/dev/zero of="$MNT/.sp-install-swap" bs=1M count=4096 status=none
     chmod 600 "$MNT/.sp-install-swap"
     must "making 4 GB of swap on the new disk" mkswap -q "$MNT/.sp-install-swap"
@@ -575,17 +665,18 @@ do_install(){
   fi
 
   log "-- 4/6  nixos-install: downloads and builds the system (10 to 40 minutes)"
-  nixos-install --flake "$MNT/etc/nixos#$ATTR" --no-root-passwd --no-channel-copy 2>&1 | tee -a "$RUN/log"
+  nixos-install --flake "$MNT/etc/nixos#$ATTR" --no-root-passwd --no-channel-copy 2>&1 | sed -u 's/^/~ /' | tee -a "$RUN/log"
   [ -L "$MNT/nix/var/nix/profiles/system" ] || fail "nixos-install ended without an installed system"
+  log "   ✓ installation finished"
 
-  log "-- 5/6  finishing"
+  log "-- 5/6  verification"
   check_start
   swapoff "$MNT/.sp-install-swap" 2>/dev/null || true; rm -f "$MNT/.sp-install-swap"
   secrets_apply
   printf 'domain=%s\nfirmware=%s\ndisk=%s\ninstalled=%s\n' "$DOMAIN" "$FW" "$DISK" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MNT/etc/sp-installed"
   sync
   stick_done      # now, before anything else can go wrong: from here on the stick holds no credential and never installs again
-  umount -R "$MNT" 2>/dev/null || log "   ($MNT is still in use: the restart lets go of it)"
+  umount -R "$MNT" 2>/dev/null || note "   ($MNT is still in use: the restart lets go of it)"
 }
 
 rule_row(){   # the row of the disk the stick's rule (/sp/disk) names by itself; exit 1 when it cannot tell — then it asks
@@ -606,12 +697,12 @@ cmd_run(){
   mkdir -p "$RUN"; chmod 700 "$RUN"
   rm -f "$RUN/choice" "$RUN/choice-row" "$RUN/stick" "$RUN/state" "$RUN/detail"; : > "$RUN/log"
   trap 'rc=$?; trap - EXIT; if [ "$rc" != 0 ] && [ "$(state)" != failed ]; then set_state failed "the install stopped (exit $rc) — the lines above say why"; fi; swapoff -a 2>/dev/null || true; exit "$rc"' EXIT
-  set_state starting "reading what the stick was given"
+  set_state starting "reading what the stick was given" quiet
   DOMAIN=$(read_domain) || fail "the stick's domain file ($SP/domain) holds no domain name"
   [ -s "$SP/authorized_keys" ] || fail "the stick holds no install key ($SP/authorized_keys)"
   [ -f "$CONFIG_SRC/server/flake.nix" ] && [ -f "$CONFIG_SRC/nixos/sp-server.nix" ] || fail "the stick's image has no configuration for a real computer ($CONFIG_SRC/server/flake.nix, $CONFIG_SRC/nixos/sp-server.nix)"
   FW=$(firmware)
-  log "SelfPrivacy installer — for $DOMAIN, on a $FW computer"
+  note "SelfPrivacy installer — for $DOMAIN, on a $FW computer"
   list_disks      # (first: it waits until this computer's disks are all there)
   if installed_here; then wait_stick_out; fi
 
@@ -623,7 +714,7 @@ cmd_run(){
   esac
   secrets_load
 
-  cat "$RUN/disks" >> "$RUN/log"
+  sed 's/^/~ /' "$RUN/disks" >> "$RUN/log"
   [ -n "$(offered)" ] || fail "this computer has no disk SelfPrivacy can go on (sp-install disks shows why)"
   RULE=$(tr -d ' \t\r\n' < "$SP/disk" 2>/dev/null || true)
   CHOSEN=""
@@ -632,10 +723,11 @@ cmd_run(){
     IFS='|' read -r name size what _ _ serial wwn <<< "$row"
     case "$RULE" in only) which="this computer's only internal disk" ;; *) which="the disk this stick was written for, serial number $RULE" ;; esac
     set_state countdown "ERASING $name ($what, $(human "$size")) — $which — in $COUNTDOWN seconds, to install SelfPrivacy for $DOMAIN. SWITCH THIS COMPUTER OFF NOW to stop."
-    for i in $(seq "$COUNTDOWN" -10 1); do log "   erasing $name in $i s (switch the computer off to stop)"; sleep "$(( i < 10 ? i : 10 ))"; done
+    for i in $(seq "$COUNTDOWN" -10 1); do log "   ✓ erasing $name in $i s (switch the computer off to stop)"; sleep "$(( i < 10 ? i : 10 ))"; done
     list_disks    # looked at again: a disk that showed up meanwhile changes what the stick may decide by itself
     if again=$(rule_row) && [ "${again%%|*}" = "$name" ] && [ "$(ident "$again")" = "$(ident "$row")" ]; then CHOSEN=$again; printf '%s\n' "$name" > "$RUN/choice"
-    else log "this computer's disks changed while the stick waited: it does not choose by itself any more"; cat "$RUN/disks" >> "$RUN/log"; fi
+      log "   ✓ countdown over — $name is erased once the internet is there"
+    else log "this computer's disks changed while the stick waited: it does not choose by itself any more"; sed 's/^/~ /' "$RUN/disks" >> "$RUN/log"; fi
   else
     case "$RULE" in
       only) log "this computer has more than one internal disk: the stick cannot choose by itself" ;;
@@ -653,37 +745,105 @@ cmd_run(){
     CHOSEN=$(cat "$RUN/choice-row")
   fi
   DISK=/dev/${CHOSEN%%|*}
-  set_state installing "erasing $DISK and installing SelfPrivacy for $DOMAIN on it"
+  set_state installing "erasing $DISK and installing SelfPrivacy for $DOMAIN on it" quiet
   do_install
-  set_state installed "SelfPrivacy for $DOMAIN is on $DISK — restarting from it (the stick can come out)"
-  log "-- 6/6  restarting"
-  sleep 8      # time for the screen and dash to read the last lines
-  systemctl reboot
+  log "✓ installed: SelfPrivacy for $DOMAIN is on $DISK"
+  log "## 6/6  restarting"
+  remove_stick
 }
 
-scr(){   # for the screen: the console's font has no long dash (it shows a block), so a short one stands in
-  if [ -n "$K_0" ]; then sed -u 's/—/-/g'; else cat; fi
+# The install is done: the stick comes out, and the computer restarts from its own disk as soon as it is out — not before, so that
+# its firmware cannot start the stick again (which would only say "pull the stick out"). Not out within SP_STICK_OUT_WAIT seconds
+# (600): it restarts anyway. A stick it cannot tell (no disk under /iso): it restarts after a few seconds, as before req 216.
+remove_stick(){
+  local d left
+  d=$(boot_disk)
+  if [ -z "$d" ] || [ "$(field TYPE "/dev/$d")" != disk ] || [ ! -e "$SYS/block/$d" ]; then
+    set_state installed "SelfPrivacy for $DOMAIN is on $DISK — restarting from it (the stick can come out)"
+    sleep 8; systemctl reboot; return 0   # (8 s: time for the screen and dash to read the last lines)
+  fi
+  nap_open
+  set_state remove-stick "TAKE THE STICK OUT NOW — this computer then restarts by itself, from its own disk"
+  left=${SP_STICK_OUT_WAIT:-600}
+  while [ -e "$SYS/block/$d" ] && [ "$left" -gt 0 ]; do nap 1; left=$((left - 1)); done   # (bash alone from here on: see nap)
+  if [ -e "$SYS/block/$d" ]; then
+    set_state installed "SelfPrivacy for $DOMAIN is on $DISK — the stick was not taken out within $(( ${SP_STICK_OUT_WAIT:-600} / 60 )) minutes: restarting anyway (if it starts from the stick again, take the stick out then)"
+    sleep 8; systemctl reboot; return 0
+  fi
+  log ">>> Great — the stick is out. Restarting now."
+  printf '%s\n' "SelfPrivacy for $DOMAIN is on $DISK — the stick is out: restarting from the disk" > "$RUN/detail"
+  printf 'installed\n' > "$RUN/state"
+  nap 3     # the words stay on the screens a moment: pulling the stick out at that point broke nothing
+  echo b > "${SP_SYSRQ:-/proc/sysrq-trigger}"
 }
 
-paint(){   # the installer's own lines in colour — on the screen only: the log stays plain (dash reads it, and colours it itself)
-  [ -n "$K_0" ] || { cat; return 0; }
-  sed -u -e '/^\[sp-install\] /d' -e 's/—/-/g;t dash' -e ':dash' \
-    -e "s/^== installed:.*/$K_OK&$K_0/;t" -e "s/^== failed:.*/$K_BAD&$K_0/;t" \
-    -e "s/^== \(countdown\|choose\|pull-stick\):.*/$K_WARN&$K_0/;t" -e "s/^== .*/$K_B&$K_0/;t" -e "s/^-- .*/$K_STEP&$K_0/"
+scr(){   # for the screen: the console's font has no long dash (it shows a block), so a short one stands in; a disk that is
+  local l     # never erased grey
+  while IFS= read -r l; do
+    [ -z "$K_0" ] || l=${l//—/-}
+    case "$l" in "  - "*) printf '%s%s%s\n' "$K_DIM" "$l" "${K_DIM:+$K_0}" ;; *) printf '%s\n' "$l" ;; esac
+  done
+}
+
+paint(){   # the installer's own lines in colour — on the screen only: the log stays plain (dash reads it, and colours it itself).
+  local l c bar=""   # Bash alone (it shows the last lines after the stick is out). The console's font has no ✓ and no long dash.
+  if [ -z "$K_0" ]; then while IFS= read -r l; do printf '%s\n' "$l"; done; return 0; fi
+  while IFS= read -r l; do
+    case "$l" in "[sp-install] "*) continue ;; esac
+    l=${l//—/-}; l=${l//✓/ok}
+    case "$l" in
+      "[sp-progress] "*)   # <percent> <done> <total> <what>: one line, redrawn
+        l=${l#"[sp-progress] "}; c=${l%% *}; l=${l#* }; l=${l#* }; l=${l#* }
+        printf '\r\033[K   %s%s (%s%%)%s' "$K_B" "$l" "$c" "$K_0"; bar=1; continue ;;
+    esac
+    [ -z "$bar" ] || { printf '\n'; bar=""; }
+    c=""
+    case "$l" in
+      "~ "*|"~") c=$K_DIM; l=${l#"~"}; l=${l#" "} ;;
+      "## "*) printf '\n%s== %s ==%s\n' "$K_B" "${l#"## "}" "$K_0"; continue ;;
+      "== countdown:"*"SWITCH THIS COMPUTER OFF NOW"*)
+        printf '%s%s%s%s%s\n' "$K_WARN" "${l%%SWITCH THIS COMPUTER OFF NOW*}" "$K_BAD" "SWITCH THIS COMPUTER OFF NOW${l#*SWITCH THIS COMPUTER OFF NOW}" "$K_0"; continue ;;
+      "== installed:"*|">>> "*|"ok "*) c=$K_OK ;;
+      "== remove-stick:"*|"== wifi:"*) continue ;;   # (the screen shows those itself: the stick, the wifi menu)
+      "== failed:"*) c=$K_BAD ;;
+      "== countdown:"*|"== choose:"*|"== pull-stick:"*) c=$K_WARN ;;
+      "== "*) c=$K_B ;;
+      "-- "*) c=$K_STEP ;;
+      *" ok "*) l=${l/ ok / ${K_OK}ok${K_0} } ;;
+    esac
+    printf '%s%s%s\n' "$c" "$l" "${c:+$K_0}"
+  done
+  [ -z "$bar" ] || printf '\n'
+}
+
+wifi_menu(){   # the state is wifi: the installed server's own wifi menu, on this screen, until the installer is online again
+  local wp menu="$CONFIG_SRC/nixos/sp-wifi-prompt.sh"
+  if [ ! -f "$menu" ]; then
+    echo; printf '%s%s%s\n' "$K_BAD" "$(scr < "$RUN/detail")" "$K_0"
+    while [ "$(state)" = wifi ]; do nap 2; done; return 0
+  fi
+  bash "$menu" prompt 2>/dev/null <&0 & wp=$!
+  while kill -0 "$wp" 2>/dev/null; do
+    [ "$(state)" = wifi ] || { nap 12; kill "$wp" 2>/dev/null || true; break; }   # (online: the menu says so for 10 s, then ends)
+    nap 2
+  done
+  wait "$wp" 2>/dev/null || true
+  printf '\033[H\033[2J\n%s===================== SelfPrivacy installer =====================%s\n' "$K_STEP" "$K_0"
 }
 
 cmd_console(){   # the screen of the computer being installed
-  local s shown="" ans
-  K_STEP=""; K_OK=""; K_WARN=""; K_BAD=""; K_B=""; K_0=""
+  local s shown="" ans line=1 l
+  K_STEP=""; K_OK=""; K_WARN=""; K_BAD=""; K_B=""; K_DIM=""; K_0=""
   if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then   # steps cyan, good news green, what erases or asks yellow, a failure red
-    K_STEP=$'\033[1;36m'; K_OK=$'\033[1;32m'; K_WARN=$'\033[1;33m'; K_BAD=$'\033[1;31m'; K_B=$'\033[1m'; K_0=$'\033[0m'
+    K_STEP=$'\033[1;36m'; K_OK=$'\033[1;32m'; K_WARN=$'\033[1;33m'; K_BAD=$'\033[1;31m'; K_B=$'\033[1m'; K_DIM=$'\033[2m'; K_0=$'\033[0m'
   fi
+  mkdir -p "$RUN"; chmod 700 "$RUN"; nap_open
   echo
   echo "${K_STEP}===================== SelfPrivacy installer =====================${K_0}"
   while :; do
     s=$(state)
     case "$s" in
-      starting) sleep 1 ;;
+      starting) nap 1 ;;
       choose)
         if [ "$shown" != choose ]; then
           shown=choose
@@ -698,18 +858,27 @@ cmd_console(){   # the screen of the computer being installed
         ;;
       countdown)
         if [ "$shown" != countdown ]; then shown=countdown; echo; scr < "$RUN/disks"; echo; printf '%s%s%s\n' "$K_WARN" "$(scr < "$RUN/detail")" "$K_0"; fi
-        sleep 1 ;;
-      installing) echo; { cmd_follow 1 || true; } | paint ;;
-      installed) echo; echo "${K_OK}Installed. This computer restarts from its own disk now; the stick can come out.${K_0}"; sleep 60 ;;
+        nap 1 ;;
+      installing)
+        echo; { cmd_follow "$line" console || true; } | paint
+        [ ! -s "$RUN/console-line" ] || read -r line < "$RUN/console-line" || true ;;
+      wifi) wifi_menu; shown=wifi ;;
+      remove-stick)   # (bash alone: the stick may be out any moment)
+        if [ "$shown" != out ]; then shown=out; l=""; read -r l < "$RUN/detail" || true; [ -z "$K_0" ] || l=${l//—/-}; echo; printf '%s>>> %s%s\n' "$K_BAD" "$l" "$K_0"; fi
+        nap 1 ;;
+      installed)
+        if [ "$shown" = out ]; then printf '%s>>> Great - the stick is out. Restarting now.%s\n' "$K_OK" "$K_0"
+        elif [ "$shown" != installed ]; then echo; echo "${K_OK}Installed. This computer restarts from its own disk now.${K_0}"; fi
+        shown=installed; nap 60 ;;
       pull-stick)
         if [ "$shown" != pull ]; then shown=pull; echo; printf '%s%s%s\n' "$K_WARN" "$(scr < "$RUN/detail")" "$K_0"; fi
-        sleep 2 ;;
+        nap 2 ;;
       failed)
         echo; echo "${K_BAD}The install did NOT finish: $(scr < "$RUN/detail" 2>/dev/null || true)${K_0}"
         echo "To try again: switch this computer off and start it from the stick again."
         echo "(Everything it printed: sp-install follow)"
         return 1 ;;
-      *) sleep 2 ;;
+      *) nap 2 ;;
     esac
   done
 }
@@ -720,6 +889,6 @@ case "${1:-}" in
   status) cmd_status ;;
   disks) if [ -f "$RUN/disks" ]; then cat "$RUN/disks"; else disk_rows | overview; fi ;;
   answer) cmd_answer "${2:-}" ;;
-  follow) cmd_follow "${2:-1}" ;;
+  follow) cmd_follow "${2:-1}" "${3:-}" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac
