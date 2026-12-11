@@ -75,7 +75,9 @@
         } {
           inherit userdata;
           topLevelFlake = self;
-          spModules = { nextcloud = spModule "nextcloud"; };
+          # the modules the installed server's flake names (server/flake.nix): Nextcloud, and monitoring — off until upstream's
+          # API turns it on at its first start (dev-dashboard req 215)
+          spModules = { monitoring = spModule "monitoring"; nextcloud = spModule "nextcloud"; };
           extraModules = [
             hardware
             ./nixos/sp-server.nix
@@ -134,7 +136,11 @@
             services.nextcloud.extraApps = { inherit (config.services.nextcloud.package.packages.apps) user_oidc; };
             services.nextcloud.appstoreEnable = true;
           };
-          testScript = builtins.readFile ./tests/server_lib.py + builtins.readFile script;
+          # the inputs the stick's flake.lock pins, for tests/server_lib.py (first_start_adds_no_input, dev-dashboard req 215)
+          testScript =
+            let lock = builtins.fromJSON (builtins.readFile ./server/flake.lock);
+            in "SERVER_FLAKE_LOCK_INPUTS = ${builtins.toJSON (builtins.attrNames lock.nodes.${lock.root}.inputs)}\n"
+              + builtins.readFile ./tests/server_lib.py + builtins.readFile script;
         };
 
       # SelfPrivacy module for Tor-only testing with integrated services
@@ -916,26 +922,45 @@ EOFLAKE
       }).system;
 
       # backend/server/flake.lock (the installed server's pins) holds the revisions this flake.lock holds — nixpkgs, upstream's
-      # configuration and its Nextcloud module (one commit), our API — so the stick's image and the server agree. The content
+      # configuration and its service modules (one commit), our API — so the stick's image and the server agree. The content
       # hashes too: then they are the same store paths, and the image carries them (isoImage.storeContents below).
+      # It pins EVERY input of server/flake.nix (dev-dashboard req 215): an input it lacks is locked by the server's first rebuild,
+      # from GitHub, at whatever the branch then holds. Each sp-module-<name> input sits at the configuration's own address with
+      # dir=sp-modules/<name>, the address the API writes for a module; monitoring is one of them, or the API adds it at its first
+      # start, unlocked (tests/server.py checks that the first start adds no input).
       # `nix build .#checks.x86_64-linux.server-pins` (seconds; after `nix flake update` here, run `nix flake update` in server/).
       checks.x86_64-linux.server-pins =
         let
+          inherit (nixpkgs) lib;
           nodesOf = f: (builtins.fromJSON (builtins.readFile f)).nodes;
           here = nodesOf ./flake.lock;
           there = nodesOf ./server/flake.lock;
+          serverLock = builtins.fromJSON (builtins.readFile ./server/flake.lock);
+          serverInputs = (import ./server/flake.nix).inputs;
+          modules = builtins.filter (lib.hasPrefix "sp-module-") (builtins.attrNames serverInputs);
           rev = nodes: name: if nodes ? ${name} then "${nodes.${name}.locked.rev} ${nodes.${name}.locked.narHash}" else "(not in the lock)";
           pairs = [
             { what = "nixpkgs"; a = rev here "nixpkgs"; b = rev there "nixpkgs"; }
             { what = "selfprivacy-api"; a = rev here "selfprivacy-api"; b = rev there "selfprivacy-api"; }
             { what = "selfprivacy-nixos-config"; a = rev here "selfprivacy-nixos-config"; b = rev there "selfprivacy-nixos-config"; }
-            { what = "sp-module-nextcloud"; a = rev here "selfprivacy-nixos-config"; b = rev there "sp-module-nextcloud"; }
-          ];
+          ] ++ map (m: { what = m; a = rev here "selfprivacy-nixos-config"; b = rev there m; }) modules;
           bad = builtins.filter (p: p.a != p.b) pairs;
+          unlocked = builtins.filter (i: !(serverLock.nodes.${serverLock.root}.inputs ? ${i})) (builtins.attrNames serverInputs);
+          dirOf = m: "sp-modules/${lib.removePrefix "sp-module-" m}";
+          misplaced = builtins.filter (m: serverInputs.${m}.url != "${serverInputs.selfprivacy-nixos-config.url}&dir=${dirOf m}"
+            || (((there.${m} or { }).locked or { }).dir or null) != dirOf m) modules;
+          missing = builtins.filter (m: !(builtins.elem m modules)) [ "sp-module-monitoring" "sp-module-nextcloud" ];
+          problems = lib.optional (bad != [ ]) ("backend/server/flake.lock pins other revisions than backend/flake.lock: "
+              + lib.concatMapStringsSep ", " (p: "${p.what} ${p.b} (here ${p.a})") bad)
+            ++ lib.optional (unlocked != [ ]) ("backend/server/flake.nix has inputs its flake.lock does not pin (the server's first"
+              + " rebuild would lock them from GitHub): " + lib.concatStringsSep ", " unlocked)
+            ++ lib.optional (misplaced != [ ]) ("not at the configuration's own address with dir=sp-modules/<name>, where the API"
+              + " puts a module: " + lib.concatStringsSep ", " misplaced)
+            ++ lib.optional (missing != [ ]) ("backend/server/flake.nix lacks " + lib.concatStringsSep ", " missing
+              + " (the API adds monitoring at its first start, unlocked: dev-dashboard req 215)");
         in
-        if bad == [ ] then pkgs.runCommand "server-pins" { } "touch $out"
-        else throw ("backend/server/flake.lock pins other revisions than backend/flake.lock: "
-          + nixpkgs.lib.concatMapStringsSep ", " (p: "${p.what} ${p.b} (here ${p.a})") bad);
+        if problems == [ ] then pkgs.runCommand "server-pins" { } "touch $out"
+        else throw (lib.concatStringsSep "; " problems);
 
       # The server in a VM: it starts, nginx answers for api. and cloud., Nextcloud is installed, Kanidm runs, the API lists
       # Nextcloud as enabled and running, and no unit failed. `nix build .#checks.x86_64-linux.server` (KVM, about 10 minutes).

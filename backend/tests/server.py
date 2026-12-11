@@ -11,6 +11,9 @@ machine.wait_for_unit("selfprivacy-api.service")
 with subtest("the API answers through nginx (the ACME module's self-signed certificate)"):
     machine.wait_until_succeeds("curl --fail --silent --show-error --insecure https://api.example.org/api/version", timeout=300)
 
+with subtest("the API's first start adds no input the stick's flake.lock does not pin (dev-dashboard req 215)"):
+    first_start_adds_no_input()
+
 with subtest("Tor (dev-dashboard req 209, 214): an onion service only; the API's onion answers the API, for its address only"):
     machine.wait_for_unit("tor.service")
     api_onion = onion_of("selfprivacy-api")

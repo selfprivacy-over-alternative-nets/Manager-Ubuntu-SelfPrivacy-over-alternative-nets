@@ -72,3 +72,19 @@ def change_tor(enable: bool) -> dict:
 def no_failed_units():
     failed = machine.succeed("systemctl list-units --failed --no-legend --plain")
     assert not failed.strip(), f"failed units:\n{failed}"
+
+
+def first_start_adds_no_input():
+    """dev-dashboard req 215. The server's /etc/nixos/flake.nix is the stick's (backend/server/flake.nix). At its first start,
+    before it answers, the API runs upstream's migrations; add_monitoring adds the monitoring module to that file when it lacks
+    it, unlocked, and the server's first rebuild then locks it from GitHub. So: the migration ran (it turns monitoring on in
+    userdata.json), and every input the file has after it is one the stick's flake.lock pins (SERVER_FLAKE_LOCK_INPUTS, which
+    the flake puts in front of this file)."""
+    machine.fail("journalctl --no-pager -u selfprivacy-api.service | grep -qF 'Error while migrating add_monitoring'")
+    machine.succeed("jq -e '.modules.monitoring.enable == true' /etc/nixos/userdata.json")
+    names = json.loads(machine.succeed(
+        "nix --extra-experimental-features 'nix-command flakes' eval --impure --json"
+        " --expr 'builtins.attrNames (import /etc/nixos/flake.nix).inputs'"))
+    assert "sp-module-monitoring" in names, names
+    unpinned = sorted(set(names) - set(SERVER_FLAKE_LOCK_INPUTS))
+    assert not unpinned, f"the API's first start added inputs the stick's flake.lock does not pin: {unpinned}"

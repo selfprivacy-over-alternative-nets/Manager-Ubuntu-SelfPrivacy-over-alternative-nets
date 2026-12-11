@@ -38,6 +38,15 @@ EOF
   done
   python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$MNT/etc/nixos/userdata.json" && ok "userdata.json is JSON" \
     || bad "userdata.json is not JSON"
+  # req 215: flake.lock pins every input of flake.nix — monitoring too, which the API otherwise adds at its first start, unlocked,
+  # for the server's first rebuild to lock from GitHub
+  unpinned=$(nix eval --impure --json --expr "builtins.attrNames (import $MNT/etc/nixos/flake.nix).inputs" | python3 -c '
+import json, sys
+names = json.load(sys.stdin); lock = json.load(open(sys.argv[1])); pinned = lock["nodes"][lock["root"]]["inputs"]
+print(" ".join(n for n in names if n not in pinned) if "sp-module-monitoring" in names else "sp-module-monitoring (not in flake.nix)")' \
+    "$MNT/etc/nixos/flake.lock") || unpinned="(could not read flake.nix)"
+  [ -z "$unpinned" ] && ok "flake.lock pins every input of flake.nix, the monitoring module too: a rebuild locks nothing (req 215)" \
+    || bad "inputs flake.lock does not pin: $unpinned"
   out=$(nix eval --json "path:$MNT/etc/nixos#nixosConfigurations.default.config" --apply 'c: {
       domain = c.selfprivacy.domain;
       host = c.networking.hostName;

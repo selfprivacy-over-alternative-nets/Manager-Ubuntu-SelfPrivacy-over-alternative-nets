@@ -19,6 +19,7 @@
     "root": {
       "inputs": {
         "selfprivacy-nixos-config": "selfprivacy-nixos-config",
+        "sp-module-monitoring": "sp-module-monitoring",
         "sp-module-nextcloud": "sp-module-nextcloud"
       }
     },
@@ -59,6 +60,24 @@
         "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
       },
       "original": {
+        "ref": "flakes",
+        "type": "git",
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
+      }
+    },
+    "sp-module-monitoring": {
+      "locked": {
+        "dir": "sp-modules/monitoring",
+        "lastModified": 1796935978,
+        "narHash": "sha256-7NqmnyG+BsNUXaYCwr3+sV6vPMIkFTYk8bxmyp7Ya5A=",
+        "ref": "flakes",
+        "rev": "2726c728aae6f8c1c78a3572a2bbf8eb23c8284a",
+        "revCount": 636,
+        "type": "git",
+        "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
+      },
+      "original": {
+        "dir": "sp-modules/monitoring",
         "ref": "flakes",
         "type": "git",
         "url": "https://github.com/selfprivacy-over-alternative-nets/selfprivacy-nixos-config.git"
