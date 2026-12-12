@@ -3,7 +3,8 @@
 # lay_out_config) for a made-up example.org — once as a UEFI computer, once as a BIOS one — and evaluated as the server builds
 # it: upstream SelfPrivacy's flake template, its pins (server/flake.lock), deployment.nix, our modules in altnet/, userdata.json.
 # Checks what the evaluation gives: the domain, the boot loader, Nextcloud on, the install key the only way in over SSH, Tor as the
-# stick says (req 214: the UEFI example has no /sp/tor — on, as every older stick —, the BIOS one says `off`), the wifi prompt.
+# stick says (req 214: the UEFI example has no /sp/tor — on, as every older stick —, the BIOS one says `off`), the wifi prompt,
+# monitoring on from the start (req 218: Prometheus, node-exporter, cAdvisor — what the app's Server ▸ Resource usage reads).
 # No disk, no root, no VM: `bash tests/server_layout.sh` from backend/ (a minute; it fetches the pinned inputs once).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -69,6 +70,8 @@ print(" ".join(n for n in names if n not in pinned) if "sp-module-monitoring" in
       wifiwatch = c.systemd.services.selfprivacy-online-watch.wantedBy;
       wifiafter = c.systemd.services.selfprivacy-online-watch.environment.SP_WIFI_AFTER;
       wifitty = c.systemd.services.selfprivacy-wifi-prompt.serviceConfig.TTYPath;
+      monitoring = [ c.services.prometheus.enable c.services.prometheus.port c.services.prometheus.exporters.node.enable
+        c.services.cadvisor.enable ];
       toplevel = c.system.build.toplevel.drvPath;
     }' 2>"$work/eval-$FW.err") || { bad "the server does not evaluate:"; tail -15 "$work/eval-$FW.err"; continue; }
   get(){ python3 -c 'import json,sys; v=json.loads(sys.argv[1])[sys.argv[2]]; print(json.dumps(v) if not isinstance(v,str) else v)' "$out" "$1"; }
@@ -101,6 +104,11 @@ print(" ".join(n for n in names if n not in pinned) if "sp-module-monitoring" in
   fi
   [ "$(get ncmeta)" = "$( [ "$TOR" = on ] && echo true || echo false )" ] && ok "Nextcloud's onion setting reaches its module" \
     || bad "Nextcloud's onion setting: $(get ncmeta)"
+  mon=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["modules"].get("monitoring") or {}; print(m.get("enable"), m.get("location"))' \
+    "$MNT/etc/nixos/userdata.json")
+  [ "$mon" = "True $(basename "$ROOT")" ] && [ "$(get monitoring)" = '[true, 9001, true, true]' ] \
+    && ok "monitoring on from the start: Prometheus (127.0.0.1:9001), node-exporter, cAdvisor — the app's Resource usage (req 218)" \
+    || bad "monitoring: userdata.json $mon, the server $(get monitoring) (on, port, node-exporter, cAdvisor)"
   [ "$(get wifiwatch)" = '["multi-user.target"]' ] && [ "$(get wifiafter)" = 120 ] && [ "$(get wifitty)" = /dev/tty1 ] \
     && ok "a new house: without internet for 120 s the screen (tty1) asks for a wifi (req 213)" \
     || bad "wifi prompt: watch=$(get wifiwatch) after=$(get wifiafter) tty=$(get wifitty)"

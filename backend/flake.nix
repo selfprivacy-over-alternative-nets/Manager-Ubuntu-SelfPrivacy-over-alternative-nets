@@ -75,8 +75,8 @@
         } {
           inherit userdata;
           topLevelFlake = self;
-          # the modules the installed server's flake names (server/flake.nix): Nextcloud, and monitoring — off until upstream's
-          # API turns it on at its first start (dev-dashboard req 215)
+          # the modules the installed server's flake names (server/flake.nix): Nextcloud and monitoring, both on from the start
+          # (userdata.json, as the installer writes it: dev-dashboard req 207, 218)
           spModules = { monitoring = spModule "monitoring"; nextcloud = spModule "nextcloud"; };
           extraModules = [
             hardware
@@ -98,7 +98,11 @@
         useBinds = false;
         autoUpgrade = { enable = false; allowReboot = false; };
         tor = { enable = true; };   # on unless the install line says --no-tor (dev-dashboard req 214)
-        modules = { nextcloud = { enable = true; location = "sda"; onion = true; }; };
+        # monitoring on from the start (dev-dashboard req 218): the app's Server ▸ Resource usage reads it
+        modules = {
+          nextcloud = { enable = true; location = "sda"; onion = true; };
+          monitoring = { enable = true; location = "sda"; };
+        };
       };
 
       # The REAL server in a VM: upstream's configuration + nixos/sp-server.nix, with the given userdata.json.
@@ -963,7 +967,8 @@ EOFLAKE
         else throw (lib.concatStringsSep "; " problems);
 
       # The server in a VM: it starts, nginx answers for api. and cloud., Nextcloud is installed, Kanidm runs, the API lists
-      # Nextcloud as enabled and running, and no unit failed. `nix build .#checks.x86_64-linux.server` (KVM, about 10 minutes).
+      # Nextcloud as enabled and running, monitoring answers the app's Resource usage from the first start (req 218), and no
+      # unit failed. `nix build .#checks.x86_64-linux.server` (KVM, about 10 minutes).
       checks.x86_64-linux.server = serverCheck {
         name = "selfprivacy-server-nextcloud";
         userdata = spExampleUserdata;
@@ -976,7 +981,7 @@ EOFLAKE
         name = "selfprivacy-server-no-tor";
         userdata = spExampleUserdata // {
           tor = { enable = false; };
-          modules = { nextcloud = spExampleUserdata.modules.nextcloud // { onion = false; }; };
+          modules = spExampleUserdata.modules // { nextcloud = spExampleUserdata.modules.nextcloud // { onion = false; }; };
         };
         extraModule = { lib, ... }: {
           specialisation.tor.configuration = {

@@ -509,6 +509,10 @@ lay_out_config(){
 # selfprivacy-nixos-config fork; upstream's configuration leaves out what it does not declare). (dns.provider: one upstream knows;
 # without its API token in secrets.json no certificate is ordered, nixos/sp-server.nix.) $1: the disk GRUB goes on (BIOS only).
 # hostname stays `selfprivacy`: the Tailscale machine's name.
+# Monitoring on from the start (dev-dashboard req 218): Prometheus, node-exporter and cAdvisor, which the app's Server ▸ Resource
+# usage reads. Without it here the API's first start turned it on in this file only (upstream's migration add_monitoring) and
+# nothing ran until the server's next rebuild — the app said "Could not load resource usage data." Its location is the one that
+# migration writes: the system's partition (the root device's own name, as Nextcloud's).
 userdata_file(){
   local f="$MNT/etc/nixos/userdata.json" boot loc tor
   if [ "$FW" = bios ]; then
@@ -534,11 +538,14 @@ userdata_file(){
   "useBinds": false,
   "autoUpgrade": { "enable": false, "allowReboot": false },
   "tor": { "enable": $tor },
-  "modules": { "nextcloud": { "enable": true, "location": "$loc", "onion": $tor } }
+  "modules": {
+    "nextcloud": { "enable": true, "location": "$loc", "onion": $tor },
+    "monitoring": { "enable": true, "location": "$loc" }
+  }
 }
 EOJSON
   )
-  log "   userdata.json: $DOMAIN, ${boot//\"/}, Nextcloud on (its data on $loc), Tor $( [ "$tor" = true ] && echo on || echo off )"
+  log "   userdata.json: $DOMAIN, ${boot//\"/}, Nextcloud on (its data on $loc), monitoring on, Tor $( [ "$tor" = true ] && echo on || echo off )"
 }
 
 # The stick's /sp/tor as JSON: true (`on`, or no file — every stick before req 214 made an onion service) or false (`off`).

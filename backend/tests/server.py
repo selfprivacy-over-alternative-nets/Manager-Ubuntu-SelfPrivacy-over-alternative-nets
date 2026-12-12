@@ -14,6 +14,9 @@ with subtest("the API answers through nginx (the ACME module's self-signed certi
 with subtest("the API's first start adds no input the stick's flake.lock does not pin (dev-dashboard req 215)"):
     first_start_adds_no_input()
 
+with subtest("monitoring runs from the first start and answers the app's Resource usage (dev-dashboard req 218)"):
+    monitoring_answers()
+
 with subtest("Tor (dev-dashboard req 209, 214): an onion service only; the API's onion answers the API, for its address only"):
     machine.wait_for_unit("tor.service")
     api_onion = onion_of("selfprivacy-api")
