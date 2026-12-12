@@ -407,9 +407,12 @@ wait_online(){
         asked=1; wifi_stop
         set_state wifi "no internet: pick a wifi on this computer's screen, or plug in a network cable"
       else
-        if [ -n "$tried" ]; then what="joining the wifi '$SECRET_WIFI_SSID'"; else what="waiting for a network cable"; fi
-        if has_wifi; then log "[sp-progress] $(( el * 100 / wait )) $el $wait $what — $(( wait - el )) s, then a wifi menu"
-        else log "[sp-progress] $(( el * 100 / limit )) $el $limit $what — $(( limit - el )) s"; fi
+        # (the user, 2026-12-12: "Connecting through a network cable or wifi (whichever is quicker) (170s remaining)" — one line
+        # for the whole wait, the cable and the stick's wifi alike; without a wifi to join, the cable alone)
+        if [ -n "${SECRET_WIFI_SSID:-}" ] && has_wifi; then what="Connecting through a network cable or wifi (whichever is quicker)"
+        else what="Connecting through a network cable"; fi
+        if has_wifi; then log "[sp-progress] $(( el * 100 / wait )) $el $wait $what ($(( wait - el ))s remaining)"
+        else log "[sp-progress] $(( el * 100 / limit )) $el $limit $what ($(( limit - el ))s remaining)"; fi
       fi
     fi
     [ "$el" -lt "$limit" ] || { wifi_stop; fail "no internet after $((limit / 60)) minutes — the install downloads the system: plug this computer's network cable into your router$( ! has_wifi || echo ", or pick a wifi on its screen")"; }
@@ -799,9 +802,9 @@ paint(){   # the installer's own lines in colour — on the screen only: the log
     case "$l" in "[sp-install] "*) continue ;; esac
     l=${l//—/-}; l=${l//✓/ok}
     case "$l" in
-      "[sp-progress] "*)   # <percent> <done> <total> <what>: one line, redrawn
-        l=${l#"[sp-progress] "}; c=${l%% *}; l=${l#* }; l=${l#* }; l=${l#* }
-        printf '\r\033[K   %s%s (%s%%)%s' "$K_B" "$l" "$c" "$K_0"; bar=1; continue ;;
+      "[sp-progress] "*)   # <percent> <done> <total> <what>: one line, redrawn — <what> says the time left itself (no percent)
+        l=${l#"[sp-progress] "}; l=${l#* }; l=${l#* }; l=${l#* }
+        printf '\r\033[K   %s%s%s' "$K_B" "$l" "$K_0"; bar=1; continue ;;
     esac
     [ -z "$bar" ] || { printf '\n'; bar=""; }
     c=""
